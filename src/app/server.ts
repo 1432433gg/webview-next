@@ -1,8 +1,23 @@
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { readJson, readRenderRequest, RenderError } from "../api/protocol.js";
 import type { Renderer } from "../render/renderer.js";
 import type { RenderedPage } from "../render/verification.js";
+import type { SourceScope } from "../render/verified-contexts.js";
+
+function sourceScope(req: IncomingMessage): SourceScope {
+  const scope = {
+    user: req.headers["x-webview-user"],
+    source: req.headers["x-webview-source"],
+    revision: req.headers["x-webview-revision"],
+  };
+  if (typeof scope.user !== "string" || typeof scope.source !== "string" ||
+      typeof scope.revision !== "string" ||
+      ![scope.user, scope.source, scope.revision].every(value => /^[a-f0-9]{64}$/.test(value))) {
+    throw new RenderError(400, "invalid_verification_scope");
+  }
+  return { user: scope.user, source: scope.source, revision: scope.revision };
+}
 
 function json(res: ServerResponse, status: number, payload: object) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -26,8 +41,11 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
       json(res, 200, { status: "ok" });
       return;
     }
-    const session = /^\/verification\/([a-f0-9-]{36})\/(frame|input|result|close)$/.exec(req.url ?? "");
-    if (req.url !== "/render.html" && !session) {
+    const session = /^\/verification\/([a-f0-9-]{36})\/(frame|input|result|accept|close)$/.exec(req.url ?? "");
+    const workspace = req.url === "/verification/start";
+    const scoped = req.url === "/verification/render";
+    const status = req.url === "/verification/status";
+    if (req.url !== "/render.html" && !session && !workspace && !scoped && !status) {
       json(res, 404, { error: "not_found" });
       return;
     }
@@ -39,13 +57,15 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
 
     const provided = Buffer.from(String(req.headers["x-webview-interactive-token"] ?? ""));
     const expected = Buffer.from(verificationToken);
-    const interactive = expected.length >= 32 && expected.length === provided.length &&
+    const authorized = expected.length >= 32 && expected.length === provided.length &&
       timingSafeEqual(provided, expected);
     const client = new AbortController();
     res.once("close", () => client.abort());
     try {
+      if ((session || workspace || scoped || status) && !authorized) {
+        throw new RenderError(404, "not_found");
+      }
       if (session?.[1]) {
-        if (!interactive) throw new RenderError(404, "not_found");
         const id = session[1];
         const operation = session[2];
         switch (operation) {
@@ -62,6 +82,10 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
             else json(res, 202, { status: "verification_required" });
             break;
           }
+          case "accept":
+            await renderer.verification.accept(id);
+            json(res, 200, { verified: true });
+            break;
           case "close":
             await renderer.verification.close(id);
             json(res, 200, { closed: true });
@@ -69,8 +93,13 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
         }
         return;
       }
+      if (status) {
+        json(res, 200, { active: await renderer.hasVerifiedSource(sourceScope(req)) });
+        return;
+      }
       const input = await readRenderRequest(req, timeout);
-      const page = await renderer.render(input, client.signal, interactive);
+      const options = workspace || scoped ? { scope: sourceScope(req), interactive: workspace } : undefined;
+      const page = await renderer.render(input, client.signal, options);
       if ("sessionId" in page) {
         res.once("close", () => {
           if (!res.writableFinished) void renderer.verification.close(page.sessionId);

@@ -15,6 +15,9 @@ interface Session {
   page: Page;
   release: () => Promise<void>;
   document: () => Promise<RenderedPage>;
+  promote?: () => Promise<void>;
+  delivered: boolean;
+  expire: () => void;
   idle: NodeJS.Timeout;
   deadline: NodeJS.Timeout;
   busy: boolean;
@@ -37,11 +40,11 @@ export class VerificationSessions {
 
   constructor(private readonly idleMs = 45_000, private readonly totalMs = 180_000) {}
 
-  keep(page: Page, release: Session["release"], document: Session["document"]): string {
+  keep(page: Page, release: Session["release"], document: Session["document"], promote?: Session["promote"]): string {
     const id = randomUUID();
     const expire = () => { void this.close(id); };
     this.sessions.set(id, {
-      page, release, document, busy: false,
+      page, release, document, promote, expire, busy: false, delivered: false,
       idle: setTimeout(expire, this.idleMs).unref(),
       deadline: setTimeout(expire, this.totalMs).unref(),
     });
@@ -50,12 +53,20 @@ export class VerificationSessions {
     return id;
   }
 
-  async close(id: string): Promise<void> {
+  private detach(id: string) {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
     clearTimeout(session.idle);
     clearTimeout(session.deadline);
+    session.page.off("close", session.expire);
+    session.page.off("crash", session.expire);
+    return session;
+  }
+
+  async close(id: string): Promise<void> {
+    const session = this.detach(id);
+    if (!session) return;
     await session.release();
   }
 
@@ -63,10 +74,11 @@ export class VerificationSessions {
     await Promise.all([...this.sessions.keys()].map(id => this.close(id)));
   }
 
-  private async use<T>(id: string, activity: boolean, fn: (s: Session) => Promise<T>): Promise<T> {
+  private async use<T>(id: string, activity: boolean, fn: (s: Session) => Promise<T>, accepting = false): Promise<T> {
     const session = this.sessions.get(id);
     if (!session) throw new RenderError(410, "verification_expired");
     if (session.busy) throw new RenderError(409, "verification_busy");
+    if (session.delivered !== accepting) throw new RenderError(410, "verification_expired");
     session.busy = true;
     if (activity) session.idle.refresh();
     try {
@@ -124,8 +136,23 @@ export class VerificationSessions {
     return this.use(id, false, async session => {
       const document = await session.document();
       if (document.challenged) return null;
-      await this.close(id);
+      if (session.promote && document.status >= 200 && document.status < 300) {
+        session.delivered = true;
+      } else {
+        await this.close(id);
+      }
       return document;
     });
+  }
+
+  accept(id: string) {
+    return this.use(id, false, async session => {
+      this.detach(id);
+      try {
+        await session.promote?.();
+      } finally {
+        await session.release();
+      }
+    }, true);
   }
 }

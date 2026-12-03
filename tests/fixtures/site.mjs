@@ -13,6 +13,11 @@ export function fixture() {
     hits.push(request);
     if (pathname === "/slow") return;
     if (pathname === "/verify" || pathname === "/verify-auto") {
+      if (request.cookie.includes("fixtureClearance=confirmed")) {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<main>Verified fixture content</main>");
+        return;
+      }
       res.writeHead(403, {
         "cf-mitigated": "challenge",
         "content-type": "text/html; charset=utf-8",
@@ -29,7 +34,10 @@ export function fixture() {
     if (pathname === "/verified") {
       const authorized = request.cookie.includes("fixtureSession=retained") &&
         (request.method === "GET" || request.body === "answer=fixture");
-      res.writeHead(authorized ? 200 : 403, { "content-type": "text/html; charset=utf-8" });
+      res.writeHead(authorized ? 200 : 403, {
+        "content-type": "text/html; charset=utf-8",
+        ...(authorized ? { "set-cookie": "fixtureClearance=confirmed; Path=/; HttpOnly" } : {}),
+      });
       res.end(authorized ? "<main>Verified fixture content</main>" : "<main>Verification failed</main>");
       return;
     }

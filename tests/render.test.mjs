@@ -5,11 +5,13 @@ import { chromium } from "playwright";
 import { createRenderServer } from "../dist/app/server.js";
 import { Renderer } from "../dist/render/renderer.js";
 import { VerificationSessions } from "../dist/render/verification.js";
+import { VerifiedContexts } from "../dist/render/verified-contexts.js";
 import { fixture } from "./fixtures/site.mjs";
 
 const { site, hits } = fixture();
 const timeout = 8000;
 const token = "fixture-only-test-key-with-at-least-32-bytes";
+const scope = { "x-webview-user": "a".repeat(64), "x-webview-source": "b".repeat(64), "x-webview-revision": "c".repeat(64) };
 let browser;
 let failLaunch = true;
 let siteUrl;
@@ -24,7 +26,7 @@ const renderer = new Renderer(timeout, 3, async () => {
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
   });
   return browser;
-}, new VerificationSessions(2500, 8000));
+}, new VerificationSessions(4000, 12000), new VerifiedContexts(4, 12000));
 const service = createRenderServer(renderer, timeout, token);
 
 async function listen(server) {
@@ -53,12 +55,16 @@ function render(path = "/inspect", options = {}, signal) {
   });
 }
 
-function interactive(path, options = {}) {
-  return fetch(serviceUrl + "/render.html", {
+function scoped(endpoint, path, options = {}, binding = scope) {
+  return fetch(serviceUrl + "/verification/" + endpoint, {
     method: "POST",
-    headers: { "x-webview-interactive-token": token },
+    headers: { "x-webview-interactive-token": token, ...binding },
     body: JSON.stringify({ url: siteUrl + path, ...options }),
   });
+}
+
+function interactive(path, options = {}, binding = scope) {
+  return scoped("start", path, options, binding);
 }
 
 function action(sessionId, operation, data, authenticated = true) {
@@ -162,6 +168,9 @@ test("times out, closes contexts after cancellation and accepts new work", async
 
 test("recognizes automatic browser completion and keeps legacy HTML", async () => {
   const next = await interactive("/verify-auto");
+  if (next.status === 202) {
+    await action((await next.json()).sessionId, "close");
+  }
   assert.equal(next.status, 200);
   assert.equal(next.headers.get("x-webview-status"), "200");
   assert.match(await next.text(), /Verified fixture content/);
@@ -170,6 +179,14 @@ test("recognizes automatic browser completion and keeps legacy HTML", async () =
   assert.equal(previous.headers.get("x-webview-result"), "verification_required");
   assert.equal(previous.headers.get("x-webview-status"), "403");
   assert.match(await previous.text(), /Fixture input/);
+  assert.equal(browser.contexts().length, 0);
+  const optedByOldClient = await fetch(serviceUrl + "/render.html", {
+    method: "POST", headers: { "x-webview-interactive-token": token },
+    body: JSON.stringify({ url: siteUrl + "/verify" }),
+  });
+  assert.equal(optedByOldClient.status, 200);
+  assert.equal(optedByOldClient.headers.get("x-webview-result"), "verification_required");
+  await optedByOldClient.text();
   assert.equal(browser.contexts().length, 0);
 });
 
@@ -181,6 +198,7 @@ test("retains a private browser context and never repeats the initiating POST", 
   assert.equal(pending.origin, siteUrl);
   assert.equal(pending.status, "verification_required");
   assert.equal(browser.contexts().length, 1);
+  assert.equal((await interactive("/verify", { http_method: "POST", body: "duplicate" })).status, 409);
   assert.equal((await action(pending.sessionId, "frame", undefined, false)).status, 404);
   assert.equal((await action(pending.sessionId, "result")).status, 202);
   const frame = await (await action(pending.sessionId, "frame")).json();
@@ -201,6 +219,24 @@ test("retains a private browser context and never repeats the initiating POST", 
   assert.match(await result.text(), /Verified fixture content/);
   assert.equal((await action(pending.sessionId, "result")).status, 410);
   assert.equal(hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length, previousCalls + 1);
+  assert.equal((await action(pending.sessionId, "accept")).status, 200);
+  assert.equal((await action(pending.sessionId, "accept")).status, 410);
+  const ready = await scoped("render", "/verify");
+  assert.equal(ready.status, 200);
+  assert.match(await ready.text(), /Verified fixture content/);
+  await Promise.all(Object.entries({
+    "x-webview-user": "d",
+    "x-webview-source": "e",
+  }).map(async ([field, digit]) => {
+    const isolated = await scoped("render", "/verify", {}, { ...scope, [field]: digit.repeat(64) });
+    assert.equal(isolated.status, 200);
+    assert.equal(isolated.headers.get("x-webview-result"), "verification_required");
+    await isolated.text();
+  }));
+  assert.equal(browser.contexts().length, 1);
+  const changed = await scoped("render", "/verify", {}, { ...scope, "x-webview-revision": "f".repeat(64) });
+  assert.equal(changed.headers.get("x-webview-result"), "verification_required");
+  await changed.text();
   assert.equal(browser.contexts().length, 0);
 });
 
@@ -214,7 +250,47 @@ test("closing and idling a retained context releases capacity", async () => {
   assert.equal((await action(pending.sessionId, "frame")).status, 410);
   assert.equal(browser.contexts().length, 0);
   pending = await (await interactive("/verify")).json();
-  await new Promise(resolve => setTimeout(resolve, 2800));
+  await new Promise(resolve => setTimeout(resolve, 4300));
   assert.equal((await action(pending.sessionId, "frame")).status, 410);
+  assert.equal(browser.contexts().length, 0);
+});
+
+test("reserves ordinary capacity while distinct users verify", async () => {
+  const users = ["1", "2"].map(digit => ({ ...scope, "x-webview-user": digit.repeat(64) }));
+  const replies = await Promise.all(users.map(binding => interactive("/verify", {}, binding)));
+  assert.deepEqual(replies.map(response => response.status), [202, 202]);
+  const pending = await Promise.all(replies.map(response => response.json()));
+  try {
+    assert.equal((await interactive("/verify", {}, { ...scope, "x-webview-user": "3".repeat(64) })).status, 503);
+    assert.equal((await render()).status, 200);
+  } finally {
+    await Promise.all(pending.map(session => action(session.sessionId, "close")));
+  }
+  assert.equal(browser.contexts().length, 0);
+});
+
+test("expires accepted source state and returns verification-required again", async () => {
+  const next = await interactive("/verify");
+  assert.equal(next.status, 202);
+  const { sessionId, origin } = await next.json();
+  assert.equal((await action(sessionId, "input", { kind: "text", text: "fixture", origin })).status, 200);
+  assert.equal((await action(sessionId, "input", { kind: "key", key: "Enter", origin })).status, 200);
+  let result;
+  for (let i = 0; i < 20; i++) {
+    result = await action(sessionId, "result");
+    if (result.status === 200) break;
+    assert.equal(result.status, 202);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(result.status, 200);
+  await result.text();
+  assert.equal((await action(sessionId, "accept")).status, 200);
+  const status = async () => (await (await scoped("status", "/verify")).json()).active;
+  assert.equal(await status(), true);
+  await new Promise(resolve => setTimeout(resolve, 12300));
+  assert.equal(await status(), false);
+  const expired = await scoped("render", "/verify");
+  assert.equal(expired.headers.get("x-webview-result"), "verification_required");
+  await expired.text();
   assert.equal(browser.contexts().length, 0);
 });
