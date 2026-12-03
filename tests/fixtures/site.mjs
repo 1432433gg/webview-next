@@ -12,6 +12,27 @@ export function fixture() {
     };
     hits.push(request);
     if (pathname === "/slow") return;
+    if (pathname === "/verify" || pathname === "/verify-auto") {
+      res.writeHead(403, {
+        "cf-mitigated": "challenge",
+        "content-type": "text/html; charset=utf-8",
+        "set-cookie": "fixtureSession=retained; Path=/; HttpOnly",
+      });
+      res.end(`<!doctype html><main>
+        <form action="/verified" method="post">
+          <input autofocus name="answer" aria-label="Fixture input">
+          <button>Continue</button>
+        </form>
+      </main>${pathname === "/verify-auto" ? '<script>setTimeout(() => location.href = "/verified", 150)</script>' : ''}`);
+      return;
+    }
+    if (pathname === "/verified") {
+      const authorized = request.cookie.includes("fixtureSession=retained") &&
+        (request.method === "GET" || request.body === "answer=fixture");
+      res.writeHead(authorized ? 200 : 403, { "content-type": "text/html; charset=utf-8" });
+      res.end(authorized ? "<main>Verified fixture content</main>" : "<main>Verification failed</main>");
+      return;
+    }
     if (pathname === "/redirect") {
       res.writeHead(302, { location: "/nested/page?redirected=yes" }).end();
       return;

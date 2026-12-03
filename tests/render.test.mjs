@@ -4,10 +4,12 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 import { createRenderServer } from "../dist/app/server.js";
 import { Renderer } from "../dist/render/renderer.js";
+import { VerificationSessions } from "../dist/render/verification.js";
 import { fixture } from "./fixtures/site.mjs";
 
 const { site, hits } = fixture();
 const timeout = 8000;
+const token = "fixture-only-test-key-with-at-least-32-bytes";
 let browser;
 let failLaunch = true;
 let siteUrl;
@@ -22,8 +24,8 @@ const renderer = new Renderer(timeout, 3, async () => {
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
   });
   return browser;
-});
-const service = createRenderServer(renderer, timeout);
+}, new VerificationSessions(2500, 8000));
+const service = createRenderServer(renderer, timeout, token);
 
 async function listen(server) {
   server.listen(0);
@@ -48,6 +50,22 @@ function render(path = "/inspect", options = {}, signal) {
     method: "POST",
     body: JSON.stringify({ url: siteUrl + path, ...options }),
     signal,
+  });
+}
+
+function interactive(path, options = {}) {
+  return fetch(serviceUrl + "/render.html", {
+    method: "POST",
+    headers: { "x-webview-interactive-token": token },
+    body: JSON.stringify({ url: siteUrl + path, ...options }),
+  });
+}
+
+function action(sessionId, operation, data, authenticated = true) {
+  return fetch(`${serviceUrl}/verification/${sessionId}/${operation}`, {
+    method: "POST",
+    headers: authenticated ? { "x-webview-interactive-token": token } : {},
+    body: data ? JSON.stringify(data) : undefined,
   });
 }
 
@@ -140,4 +158,63 @@ test("times out, closes contexts after cancellation and accepts new work", async
   }
   assert.equal(browser.contexts().length, 0);
   assert.equal((await render()).status, 200);
+});
+
+test("recognizes automatic browser completion and keeps legacy HTML", async () => {
+  const next = await interactive("/verify-auto");
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("x-webview-status"), "200");
+  assert.match(await next.text(), /Verified fixture content/);
+  const previous = await render("/verify");
+  assert.equal(previous.status, 200);
+  assert.equal(previous.headers.get("x-webview-result"), "verification_required");
+  assert.equal(previous.headers.get("x-webview-status"), "403");
+  assert.match(await previous.text(), /Fixture input/);
+  assert.equal(browser.contexts().length, 0);
+});
+
+test("retains a private browser context and never repeats the initiating POST", async () => {
+  const previousCalls = hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length;
+  const next = await interactive("/verify", { http_method: "POST", body: "search=fixture" });
+  assert.equal(next.status, 202);
+  const pending = await next.json();
+  assert.equal(pending.origin, siteUrl);
+  assert.equal(pending.status, "verification_required");
+  assert.equal(browser.contexts().length, 1);
+  assert.equal((await action(pending.sessionId, "frame", undefined, false)).status, 404);
+  assert.equal((await action(pending.sessionId, "result")).status, 202);
+  const frame = await (await action(pending.sessionId, "frame")).json();
+  assert.equal(frame.origin, siteUrl);
+  assert.equal(Buffer.from(frame.jpeg, "base64").subarray(0, 2).toString("hex"), "ffd8");
+  assert.equal((await action(pending.sessionId, "input", { kind: "text", text: "fixture", origin: "https://wrong.invalid" })).status, 409);
+  assert.equal((await action(pending.sessionId, "input", { kind: "text", text: "fixture", origin: frame.origin })).status, 200);
+  assert.equal((await action(pending.sessionId, "input", { kind: "key", key: "Enter", origin: frame.origin })).status, 200);
+  let result;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    result = await action(pending.sessionId, "result");
+    if (result.status === 200) break;
+    assert.equal(result.status, 202);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(result.status, 200);
+  assert.equal(decodeURIComponent(result.headers.get("x-webview-final-url")), siteUrl + "/verified");
+  assert.match(await result.text(), /Verified fixture content/);
+  assert.equal((await action(pending.sessionId, "result")).status, 410);
+  assert.equal(hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length, previousCalls + 1);
+  assert.equal(browser.contexts().length, 0);
+});
+
+test("closing and idling a retained context releases capacity", async () => {
+  let pending = await (await interactive("/verify")).json();
+  assert.equal(browser.contexts().length, 1);
+  assert.equal((await render()).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await action(pending.sessionId, "frame")).status, 200);
+  assert.equal((await action(pending.sessionId, "close")).status, 200);
+  assert.equal((await action(pending.sessionId, "frame")).status, 410);
+  assert.equal(browser.contexts().length, 0);
+  pending = await (await interactive("/verify")).json();
+  await new Promise(resolve => setTimeout(resolve, 2800));
+  assert.equal((await action(pending.sessionId, "frame")).status, 410);
+  assert.equal(browser.contexts().length, 0);
 });

@@ -1,19 +1,33 @@
 import { createServer, type ServerResponse } from "node:http";
-import { readRenderRequest, RenderError } from "../api/protocol.js";
+import { timingSafeEqual } from "node:crypto";
+import { readJson, readRenderRequest, RenderError } from "../api/protocol.js";
 import type { Renderer } from "../render/renderer.js";
+import type { RenderedPage } from "../render/verification.js";
 
 function json(res: ServerResponse, status: number, payload: object) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(payload));
 }
 
-export function createRenderServer(renderer: Renderer, timeout: number) {
+function rendered(res: ServerResponse, page: RenderedPage) {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "x-webview-final-url": encodeURIComponent(page.url),
+    "x-webview-status": String(page.status),
+    ...(page.challenged ? { "x-webview-result": "verification_required" } : {}),
+  });
+  res.end(page.html);
+}
+
+export function createRenderServer(renderer: Renderer, timeout: number, verificationToken = "") {
   return createServer({ requestTimeout: timeout, headersTimeout: timeout }, async (req, res) => {
     if (req.method === "GET" && req.url === "/health") {
       json(res, 200, { status: "ok" });
       return;
     }
-    if (req.url !== "/render.html") {
+    const session = /^\/verification\/([a-f0-9-]{36})\/(frame|input|result|close)$/.exec(req.url ?? "");
+    if (req.url !== "/render.html" && !session) {
       json(res, 404, { error: "not_found" });
       return;
     }
@@ -23,18 +37,52 @@ export function createRenderServer(renderer: Renderer, timeout: number) {
       return;
     }
 
+    const provided = Buffer.from(String(req.headers["x-webview-interactive-token"] ?? ""));
+    const expected = Buffer.from(verificationToken);
+    const interactive = expected.length >= 32 && expected.length === provided.length &&
+      timingSafeEqual(provided, expected);
     const client = new AbortController();
     res.once("close", () => client.abort());
     try {
+      if (session?.[1]) {
+        if (!interactive) throw new RenderError(404, "not_found");
+        const id = session[1];
+        const operation = session[2];
+        switch (operation) {
+          case "frame":
+            json(res, 200, await renderer.verification.frame(id));
+            break;
+          case "input":
+            await renderer.verification.input(id, await readJson(req, 4096));
+            json(res, 200, { accepted: true });
+            break;
+          case "result": {
+            const result = await renderer.verification.result(id);
+            if (result) rendered(res, result);
+            else json(res, 202, { status: "verification_required" });
+            break;
+          }
+          case "close":
+            await renderer.verification.close(id);
+            json(res, 200, { closed: true });
+            break;
+        }
+        return;
+      }
       const input = await readRenderRequest(req, timeout);
-      const page = await renderer.render(input, client.signal);
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "x-webview-final-url": encodeURIComponent(page.url),
-        "x-webview-status": String(page.status),
-      });
-      res.end(page.html);
+      const page = await renderer.render(input, client.signal, interactive);
+      if ("sessionId" in page) {
+        res.once("close", () => {
+          if (!res.writableFinished) void renderer.verification.close(page.sessionId);
+        });
+        if (res.destroyed) {
+          await renderer.verification.close(page.sessionId);
+          return;
+        }
+        json(res, 202, { status: "verification_required", ...page });
+      } else {
+        rendered(res, page);
+      }
     } catch (error) {
       const failure = error instanceof RenderError ? error : new RenderError(500, "internal_error");
       if (failure.status >= 500) {

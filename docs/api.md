@@ -20,3 +20,11 @@
 服务错误返回 `{"error":"code"}`。常见状态包括输入无效（400）、请求体过大（413）、导航或脚本失败（502）、浏览器不可用或并发已满（503）、渲染超时（504）。请求体上限为 1 MiB。容器配置项见 [.env.example](../.env.example)。
 
 首版覆盖上述字段。旧服务的 HTML 注入、每请求代理及特殊编码扩展暂未移植。
+
+## Private interactive extension
+
+Enable this extension with `WEBVIEW_INTERACTIVE_TOKEN` (at least 32 bytes). Send the matching token in `X-WebView-Interactive-Token` on the private `POST /render.html` request. A persistent verification page returns HTTP 202 with `status: "verification_required"`, `sessionId` and the current HTTP(S) `origin`. Challenge HTML on the one-shot path retains the ordinary HTML envelope and adds `X-WebView-Result: verification_required`.
+
+The same token authorizes `POST /verification/{sessionId}/frame`, `/input`, `/result` and `/close`. Frame returns the origin and a JPEG of the fixed viewport. Input accepts only tap, click, scroll, key and text events and must include the origin shown to the user. Result remains HTTP 202 while pending and returns the completed HTML response once. Close is idempotent. Concurrent actions on one session return HTTP 409 and expired handles return HTTP 410.
+
+The renderer closes retained contexts after 45 seconds without viewing or input, after 180 seconds total, on cancellation or when the browser closes. Retained and one-shot contexts share the configured concurrency limit. Keep the HTTP service private and have the caller bind its own browser-facing handles to the initiating user and operation.

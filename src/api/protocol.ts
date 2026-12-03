@@ -41,12 +41,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function readRenderRequest(req: IncomingMessage, timeout: number): Promise<RenderRequest> {
+export async function readJson(req: IncomingMessage, limit = bodyLimit): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > bodyLimit) {
+    if (size > limit) {
       req.resume();
       throw new RenderError(413, "request_too_large");
     }
@@ -61,6 +61,11 @@ export async function readRenderRequest(req: IncomingMessage, timeout: number): 
   if (!isRecord(data)) {
     throw new RenderError(400, "invalid_request");
   }
+  return data;
+}
+
+export async function readRenderRequest(req: IncomingMessage, timeout: number): Promise<RenderRequest> {
+  const data = await readJson(req);
   const url = httpUrl(data.url);
   const method = data.http_method ?? "GET";
   const body = data.body ?? undefined;
