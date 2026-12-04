@@ -2,7 +2,7 @@ name: Publish WebView image
 
 on:
   push:
-    tags: [v1.0.0]
+    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
@@ -17,21 +17,28 @@ env:
 jobs:
   version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Check release ref and package version
+        id: version
         run: |
-          test "$GITHUB_REF" = refs/tags/v1.0.0
-          test "$(jq -r .version package.json)" = 1.0.0
-          test "$(jq -r .version package-lock.json)" = 1.0.0
-          test "$(jq -r '.packages[""].version' package-lock.json)" = 1.0.0
+          set -euo pipefail
+          [[ $GITHUB_REF =~ ^refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]
+          version=${BASH_REMATCH[1]}
+          test "$(jq -r .version package.json)" = "$version"
+          test "$(jq -r .version package-lock.json)" = "$version"
+          test "$(jq -r '.packages[""].version' package-lock.json)" = "$version"
+          grep -Fq "org.opencontainers.image.version=\"$version\"" Dockerfile
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   check:
     needs: version
     uses: ./.github/workflows/check.yml
 
   build:
-    needs: check
+    needs: [version, check]
     name: Build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -64,6 +71,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           flavor: latest=false
+          labels: org.opencontainers.image.version=${{ needs.version.outputs.version }}
 
       - name: Build and push digest
         id: build
@@ -94,7 +102,7 @@ jobs:
   manifest:
     name: Create multi-arch manifest
     runs-on: ubuntu-latest
-    needs: build
+    needs: [version, build]
     steps:
       - name: Download digests
         uses: actions/download-artifact@v4
@@ -115,10 +123,12 @@ jobs:
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          if result=$(docker buildx imagetools inspect "$IMAGE_NAME:1.0.0" 2>&1); then
-            echo "WebView 1.0.0 is already published; compare the existing digest before resuming." >&2
+          if result=$(docker buildx imagetools inspect "$IMAGE_NAME:$VERSION" 2>&1); then
+            echo "WebView $VERSION is already published; compare the existing digest before resuming." >&2
             exit 1
           fi
           if ! grep -Eqi 'not found|manifest unknown' <<< "$result"; then
@@ -131,5 +141,5 @@ jobs:
             sources+=("$IMAGE_NAME@sha256:$digest")
           done
           [[ ${#sources[@]} -eq 2 ]]
-          docker buildx imagetools create -t "$IMAGE_NAME:1.0.0" "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE_NAME:1.0.0"
+          docker buildx imagetools create -t "$IMAGE_NAME:$VERSION" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE_NAME:$VERSION"
