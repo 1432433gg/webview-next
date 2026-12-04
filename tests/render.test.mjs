@@ -88,6 +88,61 @@ test("reports browser errors and recovers on the next render", async () => {
   assert.equal(browser.contexts().length, 0);
 });
 
+test("waits for an empty search document to render or navigate without replaying a POST", async () => {
+  const before = performance.now();
+  const updated = await render("/empty-update", { http_method: "POST", body: "q=fixture" });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.headers.get("x-webview-status"), "200");
+  assert.match(await updated.text(), /href="\/book">Delayed book/);
+  assert.ok(performance.now() - before < timeout);
+  assert.deepEqual(hits.filter(hit => hit.path === "/empty-update").map(hit => [hit.method, hit.body]), [["POST", "q=fixture"]]);
+
+  const navigated = await interactive("/empty-navigate");
+  assert.equal(navigated.status, 200);
+  assert.equal(decodeURIComponent(navigated.headers.get("x-webview-final-url")), siteUrl + "/search-ready");
+  assert.match(await navigated.text(), /href="\/book">Navigated book/);
+
+  const history = await interactive("/empty-history");
+  assert.equal(history.status, 200);
+  assert.equal(decodeURIComponent(history.headers.get("x-webview-final-url")), siteUrl + "/search-ready");
+  assert.match(await history.text(), /href="\/book">History book/);
+  assert.equal(hits.filter(hit => hit.path === "/search-ready").length, 1);
+});
+
+test("distinguishes blank, still loading, no-match and non-text documents", async () => {
+  const [blank, loading, workspace] = await Promise.all([
+    render("/empty-still"), render("/empty-loading"), interactive("/empty-still"),
+  ]);
+  assert.equal(blank.status, 502);
+  assert.equal((await blank.json()).error, "empty_document");
+  assert.equal(loading.status, 504);
+  assert.equal((await loading.json()).error, "render_timeout");
+  assert.equal(workspace.status, 502);
+  assert.equal((await workspace.json()).error, "empty_document");
+
+  const delayedDeadline = setTimeout(() => {
+    // Hold the event loop across both the collection cutoff and the request deadline.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 650);
+  }, timeout - 400);
+  try {
+    const atDeadline = await interactive("/empty-still");
+    assert.equal(atDeadline.status, 502);
+    assert.equal((await atDeadline.json()).error, "empty_document");
+  } finally {
+    clearTimeout(delayedDeadline);
+  }
+
+  for (const [path, expected] of [
+    ["/search-no-matches", /No books matched/],
+    ["/image-only", /<img/],
+    ["/controls-only", /<input/],
+  ]) {
+    const normal = await render(path);
+    assert.equal(normal.status, 200);
+    assert.match(await normal.text(), expected);
+  }
+});
+
 test("renders POST, request headers, page JavaScript and an explicit script", async () => {
   const response = await render("/redirect-post", {
     http_method: "POST",

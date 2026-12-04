@@ -12,6 +12,38 @@ export function fixture(redirectOrigin = () => undefined) {
       body: Buffer.concat(chunks).toString(),
     };
     hits.push(request);
+    if (pathname === "/empty-update") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end('<script>setTimeout(() => { document.body.innerHTML = "<main><a href=/book>Delayed book</a></main>" }, 400)</script>');
+      return;
+    }
+    if (pathname === "/empty-navigate") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end('<script>location.replace("/search-ready")</script>');
+      return;
+    }
+    if (pathname === "/empty-history") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end('<script>setTimeout(() => { history.replaceState(null, "", "/search-ready"); document.body.innerHTML = "<main><a href=/book>History book</a></main>" }, 400)</script>');
+      return;
+    }
+    if (pathname === "/search-ready" || pathname === "/search-no-matches") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(pathname === "/search-ready" ? '<main><a href="/book">Navigated book</a></main>' : '<main>No books matched</main>');
+      return;
+    }
+    if (pathname === "/empty-still" || pathname === "/empty-loading") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(pathname === "/empty-loading" ? '<script>fetch("/slow")</script>' : '<script>void 0</script>');
+      return;
+    }
+    if (pathname === "/image-only" || pathname === "/controls-only") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(pathname === "/image-only"
+        ? '<img width="40" height="60" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">'
+        : '<input aria-label="Search">');
+      return;
+    }
     if (pathname === "/slow") return;
     if (pathname === "/verify" || pathname === "/verify-auto") {
       if (request.cookie.includes("fixtureClearance=confirmed")) {

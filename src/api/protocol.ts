@@ -1,7 +1,16 @@
 import { validateHeaderName, validateHeaderValue, type IncomingMessage } from "node:http";
 
+interface RenderDiagnostics {
+  phase: string;
+  elapsed_ms: number;
+  upstream_status?: number;
+  html_bytes?: number;
+  visible_text_chars?: number;
+  visible_elements?: number;
+}
+
 export class RenderError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly diagnostics?: RenderDiagnostics) {
     super(code);
   }
 }

@@ -115,7 +115,7 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
     } catch (error) {
       const failure = error instanceof RenderError ? error : new RenderError(500, "internal_error");
       if (failure.status >= 500) {
-        console.error(JSON.stringify({ event: "render_failed", error: failure.code }));
+        console.error(JSON.stringify({ event: "render_failed", error: failure.code, ...failure.diagnostics }));
       }
       if (!res.destroyed) {
         json(res, failure.status, { error: failure.code });

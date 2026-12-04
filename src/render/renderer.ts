@@ -1,6 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import {
-  chromium, errors, type APIResponse, type Browser, type BrowserContext, type Page,
+  chromium, errors, type APIResponse, type Browser, type BrowserContext, type Page, type Request,
 } from "playwright";
 import { httpUrl, RenderError, type RenderRequest } from "../api/protocol.js";
 import { VerificationSessions, viewport, type RenderedPage } from "./verification.js";
@@ -12,6 +12,7 @@ async function navigateResponse(
   context: BrowserContext,
   input: RenderRequest,
   signal: AbortSignal,
+  deadline: number,
   isolateRedirect?: () => Promise<BrowserContext>,
 ) {
   let url = input.url;
@@ -33,6 +34,7 @@ async function navigateResponse(
     const headers = url.origin === input.url.origin ? { ...originHeaders } : {};
     const response = await context.request.fetch(url.href, {
       method, headers, data: body, maxRedirects: 0,
+      timeout: Math.max(1, deadline - performance.now()),
     });
     const status = response.status();
     const location = response.headers().location;
@@ -52,6 +54,30 @@ async function navigateResponse(
     }
   }
   throw new RenderError(502, "too_many_site_redirects");
+}
+
+function captureDocument() {
+  const body = document.body;
+  const visible = (element: Element) => element.checkVisibility({
+    opacityProperty: true, visibilityProperty: true,
+  }) && element.getClientRects().length > 0;
+  const text = body && visible(body) ? body.innerText.replace(/[\s\u200b-\u200d\ufeff]/g, "") : "";
+  const elements = body?.querySelectorAll("img[src], picture, svg, canvas, video, audio[controls], iframe, button, input, select, textarea, [role=button]");
+  const visibleElements = Array.from(elements ?? []).reduce((count, element) => count + Number(visible(element)), 0);
+  const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
+  return {
+    url: location.href,
+    navigationUrl: performance.getEntriesByType("navigation")[0]?.name,
+    html: doctype + (document.documentElement?.outerHTML ?? ""),
+    complete: document.readyState === "complete",
+    textChars: text.length,
+    visibleElements,
+  };
+}
+
+function navigationRace(error: unknown) {
+  return error instanceof Error &&
+    /execution context was destroyed|cannot find context with specified id|net::ERR_ABORTED/i.test(error.message);
 }
 
 export class Renderer {
@@ -110,6 +136,8 @@ export class Renderer {
     }
     if (owner) this.verifying.add(owner);
     this.active++;
+    const started = performance.now();
+    const deadline = started + this.timeout;
     const timeout = AbortSignal.timeout(this.timeout);
     const signal = AbortSignal.any([timeout, clientSignal]);
     let context: BrowserContext | undefined;
@@ -118,6 +146,10 @@ export class Renderer {
     let page: Page | undefined;
     let lease: Awaited<ReturnType<VerifiedContexts["borrow"]>>;
     let stage = "browser";
+    let observation: { upstream_status?: number; html_bytes?: number; visible_text_chars?: number; visible_elements?: number } = {};
+    const failure = (status: number, code: string) => new RenderError(status, code, {
+      phase: stage, elapsed_ms: Math.round(performance.now() - started), ...observation,
+    });
     let closing: Promise<void> | undefined;
     let retained = false;
     let promoted = false;
@@ -139,7 +171,13 @@ export class Renderer {
       if (owner) this.verifying.delete(owner);
       this.active--;
     };
-    signal.addEventListener("abort", closeContext, { once: true });
+    let isSettledBlank = () => false;
+    let blankAtDeadline = false;
+    const abortRender = () => {
+      blankAtDeadline = stage === "document" && isSettledBlank();
+      void closeContext();
+    };
+    signal.addEventListener("abort", abortRender, { once: true });
     try {
       if (options && !interactive) {
         lease = await this.verified.borrow(options.scope, input.url.origin);
@@ -172,7 +210,7 @@ export class Renderer {
         redirectContext.setDefaultTimeout(this.timeout);
         return redirectContext;
       };
-      const { response, url } = await navigateResponse(context, input, signal, interactive ? undefined : isolateRedirect);
+      const { response, url } = await navigateResponse(context, input, signal, deadline, interactive ? undefined : isolateRedirect);
       const origin = interactive || (lease && !redirectContext) ? input.url.origin : undefined;
       const target = await (redirectContext ?? context).newPage();
       page = target;
@@ -209,62 +247,114 @@ export class Renderer {
       let challenged = response.headers()["cf-mitigated"]?.trim().toLowerCase() === "challenge";
       let documentUrl = url.href;
       let revision = 0;
+      let blankDocument: { revision: number; url: string } | undefined;
+      const outstanding = new Set<Request>();
+      isSettledBlank = () => blankDocument?.revision === revision &&
+        blankDocument.url === target.url() && !outstanding.size;
+      target.on("request", request => {
+        if (request.isNavigationRequest() || ["xhr", "fetch"].includes(request.resourceType())) outstanding.add(request);
+      });
+      target.on("requestfinished", request => outstanding.delete(request));
+      target.on("requestfailed", request => outstanding.delete(request));
       target.on("response", next => {
         const request = next.request();
         if (request.isNavigationRequest() && request.frame() === target.mainFrame()) {
           status = next.status();
+          observation = { upstream_status: status };
           challenged = next.headers()["cf-mitigated"]?.trim().toLowerCase() === "challenge";
           documentUrl = next.url();
           revision++;
         }
       });
-      await target.goto(url.href, { waitUntil: "domcontentloaded" });
-      const sameDocument = () => {
-        const current = httpUrl(target.url());
+      observation = { upstream_status: status };
+      try {
+        await target.goto(url.href, { waitUntil: "domcontentloaded" });
+      } catch (error) {
+        if (!navigationRace(error)) throw error;
+      }
+      const matchesResponse = (candidate: string) => {
+        if (candidate === "about:blank") return false;
+        const current = httpUrl(candidate);
         const observed = httpUrl(documentUrl);
         current.hash = observed.hash = "";
         return current.href === observed.href;
       };
-      const unsettled = () => challenged || (interactive && (!sameDocument() || redirects.has(status)));
-      if (unsettled()) {
+
+      if (challenged) {
         const grace = Math.min(1800, Math.max(0, this.timeout - input.wait - 400));
         const until = Date.now() + grace;
-        while (unsettled() && Date.now() < until) await wait(100, undefined, { signal });
+        while (challenged && Date.now() < until) await wait(100, undefined, { signal });
       }
       let ranScript = false;
-      const renderDocument = async (): Promise<RenderedPage> => {
-        const pending = () => ({ html: "", url: target.url(), status, challenged: true });
-        if (origin && httpUrl(target.url()).origin !== origin) {
-          throw new RenderError(502, "verification_origin_changed");
-        }
-        if (unsettled()) return pending();
+      const pending = (html = "", url = target.url()): RenderedPage => ({ html, url, status, challenged: true });
+      const collect = async (): Promise<RenderedPage | undefined> => {
+        if (target.url() === "about:blank") return undefined;
+        const current = httpUrl(target.url());
+        if (origin && current.origin !== origin) throw failure(502, "verification_origin_changed");
+        if (redirects.has(status)) return undefined;
         const generation = revision;
-        if (interactive) {
-          await target.waitForLoadState("domcontentloaded", { timeout: 2500 });
-          if (generation !== revision || !sameDocument()) return pending();
+        try {
+          stage = "document";
+          const snapshot = await target.evaluate(captureDocument);
+          if (generation !== revision || target.url() !== snapshot.url ||
+              !matchesResponse(snapshot.navigationUrl ?? snapshot.url)) return undefined;
+          if (challenged) return pending(snapshot.html, snapshot.url);
+          if (!ranScript && input.script?.trim()) {
+            stage = "script";
+            ranScript = true;
+            await target.evaluate(input.script);
+            return undefined;
+          }
+          observation = {
+            upstream_status: status,
+            html_bytes: Buffer.byteLength(snapshot.html),
+            visible_text_chars: snapshot.textChars,
+            visible_elements: snapshot.visibleElements,
+          };
+          const successful = status >= 200 && status < 300;
+          if (successful && !snapshot.textChars && !snapshot.visibleElements) {
+            blankDocument = snapshot.complete ? { revision: generation, url: snapshot.url } : undefined;
+            return undefined;
+          }
+          blankDocument = undefined;
+          return { html: snapshot.html, url: snapshot.url, status, challenged: false };
+        } catch (error) {
+          if (navigationRace(error)) return undefined;
+          throw error;
         }
-        if (!ranScript && input.script?.trim()) {
-          ranScript = true;
-          await target.evaluate(input.script);
-        }
-        const html = await target.content();
-        if (interactive && (generation !== revision || !sameDocument())) return pending();
-        if (!html.trim()) throw new RenderError(502, "empty_document");
-        return { html, url: target.url(), status, challenged };
       };
+
       stage = "script";
-      if (!challenged && input.script?.trim()) {
+      if (!challenged && input.script?.trim() && matchesResponse(target.url())) {
         ranScript = true;
-        await target.evaluate(input.script);
+        try {
+          await target.evaluate(input.script);
+        } catch (error) {
+          if (!navigationRace(error)) throw error;
+        }
       }
       stage = "document";
       await wait(input.wait, undefined, { signal });
-      signal.throwIfAborted();
-      const document = await renderDocument();
+      let document: RenderedPage | undefined;
+      // Use the original request budget and leave a small margin to send the diagnostic.
+      const collectionDeadline = deadline - 75;
+      while (!document) {
+        signal.throwIfAborted();
+        document = await collect();
+        if (document) break;
+        const remaining = collectionDeadline - performance.now();
+        if (remaining <= 0) {
+          if (isSettledBlank()) {
+            throw failure(502, "empty_document");
+          }
+          throw failure(504, "render_timeout");
+        }
+        await wait(Math.min(100, remaining), undefined, { signal });
+      }
       signal.throwIfAborted();
       if (interactive && document.challenged && options) {
         const scopedContext = context;
-        const sessionId = this.verification.keep(target, release, renderDocument, async () => {
+        const sessionId = this.verification.keep(target, release, async () => (await collect()) ?? pending(), async () => {
           if (httpUrl(target.url()).origin !== input.url.origin) {
             throw new RenderError(502, "verification_origin_changed");
           }
@@ -276,22 +366,24 @@ export class Renderer {
         return { sessionId, origin: input.url.origin };
       }
       if (!document.challenged) return document;
-      const html = await target.content();
       if (!redirectContext) await lease?.invalidate();
-      return { ...document, html };
+      return document;
     } catch (error) {
       if (clientSignal.aborted) {
         throw new RenderError(499, "client_cancelled");
       }
+      if (timeout.aborted && blankAtDeadline) {
+        throw failure(502, "empty_document");
+      }
       if (timeout.aborted || error instanceof errors.TimeoutError) {
-        throw new RenderError(504, "render_timeout");
+        throw failure(504, "render_timeout");
       }
       if (error instanceof RenderError) {
         throw error;
       }
-      throw new RenderError(502, stage === "script" ? "script_failed" : `${stage}_failed`);
+      throw failure(502, stage === "script" ? "script_failed" : `${stage}_failed`);
     } finally {
-      signal.removeEventListener("abort", closeContext);
+      signal.removeEventListener("abort", abortRender);
       if (!retained) await release();
     }
   }
