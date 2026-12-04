@@ -3,12 +3,13 @@ import { createServer } from "node:http";
 export function fixture(redirectOrigin = () => undefined) {
   const hits = [];
   const site = createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, "http://localhost");
+    const { pathname, searchParams } = new URL(req.url, "http://localhost");
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const request = {
       path: pathname, method: req.method, cookie: req.headers.cookie ?? "",
-      custom: req.headers["x-test"] ?? "", body: Buffer.concat(chunks).toString(),
+      custom: req.headers["x-test"] ?? "", contentType: req.headers["content-type"] ?? "",
+      body: Buffer.concat(chunks).toString(),
     };
     hits.push(request);
     if (pathname === "/slow") return;
@@ -51,6 +52,21 @@ export function fixture(redirectOrigin = () => undefined) {
     }
     if (pathname === "/cross-redirect-303" || pathname === "/cross-redirect-307") {
       res.writeHead(Number(pathname.slice(-3)), { location: `${redirectOrigin()}/inspect` }).end();
+      return;
+    }
+    if (pathname === "/round-trip-start") {
+      res.writeHead(307, { location: `${redirectOrigin()}/round-trip-relay?${searchParams}` }).end();
+      return;
+    }
+    if (pathname === "/round-trip-relay") {
+      const status = searchParams.get("rewrite") === "true" ? 302 : 307;
+      res.writeHead(status, { location: `${redirectOrigin()}/round-trip-return` }).end();
+      return;
+    }
+    if (pathname === "/round-trip-return") {
+      const authorized = request.custom === "round-trip-marker";
+      res.writeHead(authorized ? 200 : 403, { "content-type": "text/html; charset=utf-8" });
+      res.end(authorized ? "<main>Returned to source</main>" : "<main>Missing source header</main>");
       return;
     }
     if (pathname === "/cross-origin") {

@@ -8,7 +8,7 @@ import { VerificationSessions } from "../dist/render/verification.js";
 import { VerifiedContexts } from "../dist/render/verified-contexts.js";
 import { fixture } from "./fixtures/site.mjs";
 
-const { site: redirectSite, hits: redirectHits } = fixture();
+const { site: redirectSite, hits: redirectHits } = fixture(() => siteUrl);
 const { site, hits } = fixture(() => redirectUrl);
 const timeout = 8000;
 const token = "fixture-only-test-key-with-at-least-32-bytes";
@@ -142,6 +142,38 @@ test("isolates concurrent cookies and scopes custom headers to the initial origi
   assert.equal(browser.contexts().length, 0);
 });
 
+async function checkRedirectReturn(send, rewrite, initialCookie) {
+  const firstHop = hits.length;
+  const firstRelay = redirectHits.length;
+  const payload = "book=next";
+  const contentType = "application/x-www-form-urlencoded";
+  const response = await send(`/round-trip-start?rewrite=${rewrite}`, {
+    http_method: "POST",
+    body: payload,
+    headers: { cookie: "reader=initial", "x-test": "round-trip-marker", "content-type": contentType },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-webview-status"), "200");
+  assert.equal(decodeURIComponent(response.headers.get("x-webview-final-url")), siteUrl + "/round-trip-return");
+  assert.match(await response.text(), /<main>Returned to source<\/main>/);
+  const visitedSource = hits.slice(firstHop).filter(hit => hit.path.startsWith("/round-trip-"));
+  assert.deepEqual(visitedSource, [
+    { path: "/round-trip-start", method: "POST", body: payload, custom: "round-trip-marker", cookie: initialCookie, contentType },
+    { path: "/round-trip-return", method: rewrite ? "GET" : "POST", body: rewrite ? "" : payload,
+      custom: "round-trip-marker", cookie: "", contentType: rewrite ? "" : contentType },
+  ]);
+  const relays = redirectHits.slice(firstRelay).filter(hit => hit.path === "/round-trip-relay");
+  assert.deepEqual(relays.map(({ method, body, custom, cookie }) => ({ method, body, custom, cookie })), [
+    { method: "POST", body: payload, custom: "", cookie: "" },
+  ]);
+}
+
+test("restores source headers when a legacy one-shot redirect returns to the initial origin", async () => {
+  await checkRedirectReturn(render, true, "reader=initial");
+  await checkRedirectReturn(render, false, "reader=initial");
+  assert.equal(browser.contexts().length, 0);
+});
+
 test("times out, closes contexts after cancellation and accepts new work", async () => {
   const stalled = await render("/slow");
   assert.equal(stalled.status, 504);
@@ -211,6 +243,7 @@ async function checkCrossOriginPost(status, hasVerifiedState) {
   assert.deepEqual(redirectHits.slice(previousRedirectHits).filter(hit => hit.path === "/inspect"), [{
     path: "/inspect", method: status === 307 ? "POST" : "GET",
     body: status === 307 ? "book=next" : "", cookie: "", custom: "",
+    contentType: status === 307 ? "application/octet-stream" : "",
   }]);
 }
 
@@ -257,6 +290,8 @@ test("retains a private browser context and never repeats the initiating POST", 
   assert.match(await ready.text(), /Verified fixture content/);
   await checkCrossOriginPost(303, true);
   await checkCrossOriginPost(307, true);
+  const retainedCookie = hits.findLast(hit => hit.path === "/cross-redirect-307").cookie;
+  await checkRedirectReturn((path, options) => scoped("render", path, options), true, retainedCookie);
   await Promise.all(Object.entries({
     "x-webview-user": "d",
     "x-webview-source": "e",

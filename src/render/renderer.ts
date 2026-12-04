@@ -30,7 +30,7 @@ async function navigateResponse(
       isolated = true;
       signal.throwIfAborted();
     }
-    const headers = isolated ? {} : { ...originHeaders };
+    const headers = url.origin === input.url.origin ? { ...originHeaders } : {};
     const response = await context.request.fetch(url.href, {
       method, headers, data: body, maxRedirects: 0,
     });
