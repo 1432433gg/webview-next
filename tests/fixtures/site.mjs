@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 
-export function fixture() {
+export function fixture(redirectOrigin = () => undefined) {
   const hits = [];
   const site = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, "http://localhost");
@@ -47,6 +47,10 @@ export function fixture() {
     }
     if (pathname === "/redirect-post") {
       res.writeHead(307, { location: "/post" }).end();
+      return;
+    }
+    if (pathname === "/cross-redirect-303" || pathname === "/cross-redirect-307") {
+      res.writeHead(Number(pathname.slice(-3)), { location: `${redirectOrigin()}/inspect` }).end();
       return;
     }
     if (pathname === "/cross-origin") {

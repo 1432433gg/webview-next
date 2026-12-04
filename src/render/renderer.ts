@@ -8,19 +8,29 @@ import { VerifiedContexts, type SourceScope } from "./verified-contexts.js";
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 
-async function navigateResponse(context: BrowserContext, input: RenderRequest, signal: AbortSignal, origin?: string) {
+async function navigateResponse(
+  context: BrowserContext,
+  input: RenderRequest,
+  signal: AbortSignal,
+  isolateRedirect?: () => Promise<BrowserContext>,
+) {
   let url = input.url;
   let method = input.method;
   let body = input.body;
+  let isolated = false;
   const originHeaders = { ...input.headers };
   delete originHeaders.cookie;
 
   for (let hop = 0; hop <= 10; hop++) {
     signal.throwIfAborted();
-    if (origin && url.origin !== origin) {
-      throw new RenderError(502, "verification_origin_changed");
+    if (!isolated && url.origin !== input.url.origin) {
+      if (!isolateRedirect) throw new RenderError(502, "verification_origin_changed");
+      // Continue at this hop in a fresh context, without sending the first request again.
+      context = await isolateRedirect();
+      isolated = true;
+      signal.throwIfAborted();
     }
-    const headers = url.origin === input.url.origin ? { ...originHeaders } : {};
+    const headers = isolated ? {} : { ...originHeaders };
     const response = await context.request.fetch(url.href, {
       method, headers, data: body, maxRedirects: 0,
     });
@@ -103,6 +113,8 @@ export class Renderer {
     const timeout = AbortSignal.timeout(this.timeout);
     const signal = AbortSignal.any([timeout, clientSignal]);
     let context: BrowserContext | undefined;
+    let redirectContext: BrowserContext | undefined;
+    let closingRedirect: Promise<void> | undefined;
     let page: Page | undefined;
     let lease: Awaited<ReturnType<VerifiedContexts["borrow"]>>;
     let stage = "browser";
@@ -110,13 +122,14 @@ export class Renderer {
     let retained = false;
     let promoted = false;
     let released = false;
-    const closeContext = () => {
+    const closeContext = async () => {
+      closingRedirect ??= redirectContext?.close().catch(() => undefined);
       if (lease || promoted) {
         closing ??= page?.close().catch(() => undefined);
       } else {
         closing ??= context?.close().catch(() => undefined);
       }
-      return closing;
+      await Promise.all([closing, closingRedirect]);
     };
     const release = async () => {
       if (released) return;
@@ -154,9 +167,14 @@ export class Renderer {
       }
 
       stage = "navigation";
-      const origin = interactive || lease ? input.url.origin : undefined;
-      const { response, url } = await navigateResponse(context, input, signal, origin);
-      const target = await context.newPage();
+      const isolateRedirect = async () => {
+        redirectContext = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block" });
+        redirectContext.setDefaultTimeout(this.timeout);
+        return redirectContext;
+      };
+      const { response, url } = await navigateResponse(context, input, signal, interactive ? undefined : isolateRedirect);
+      const origin = interactive || (lease && !redirectContext) ? input.url.origin : undefined;
+      const target = await (redirectContext ?? context).newPage();
       page = target;
       const closePopup = (other: Page) => {
         if (other !== target) void other.close().catch(() => undefined);
@@ -259,7 +277,7 @@ export class Renderer {
       }
       if (!document.challenged) return document;
       const html = await target.content();
-      await lease?.invalidate();
+      if (!redirectContext) await lease?.invalidate();
       return { ...document, html };
     } catch (error) {
       if (clientSignal.aborted) {

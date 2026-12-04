@@ -8,13 +8,15 @@ import { VerificationSessions } from "../dist/render/verification.js";
 import { VerifiedContexts } from "../dist/render/verified-contexts.js";
 import { fixture } from "./fixtures/site.mjs";
 
-const { site, hits } = fixture();
+const { site: redirectSite, hits: redirectHits } = fixture();
+const { site, hits } = fixture(() => redirectUrl);
 const timeout = 8000;
 const token = "fixture-only-test-key-with-at-least-32-bytes";
 const scope = { "x-webview-user": "a".repeat(64), "x-webview-source": "b".repeat(64), "x-webview-revision": "c".repeat(64) };
 let browser;
 let failLaunch = true;
 let siteUrl;
+let redirectUrl;
 let serviceUrl;
 const renderer = new Renderer(timeout, 3, async () => {
   if (failLaunch) {
@@ -36,11 +38,11 @@ async function listen(server) {
 }
 
 before(async () => {
-  [siteUrl, serviceUrl] = await Promise.all([listen(site), listen(service)]);
+  [siteUrl, serviceUrl, redirectUrl] = await Promise.all([listen(site), listen(service), listen(redirectSite)]);
 });
 after(async () => {
   await renderer.close();
-  for (const server of [site, service]) {
+  for (const server of [site, service, redirectSite]) {
     server.closeAllConnections();
     server.close();
     await once(server, "close");
@@ -190,7 +192,36 @@ test("recognizes automatic browser completion and keeps legacy HTML", async () =
   assert.equal(browser.contexts().length, 0);
 });
 
+async function checkCrossOriginPost(status, hasVerifiedState) {
+  const path = `/cross-redirect-${status}`;
+  const previousHits = hits.length;
+  const previousRedirectHits = redirectHits.length;
+  const response = await scoped("render", path, {
+    http_method: "POST",
+    body: "book=next",
+    headers: { cookie: "reader=initial", "x-test": "origin-only" },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(decodeURIComponent(response.headers.get("x-webview-final-url")), redirectUrl + "/inspect");
+  await response.text();
+  const [initial] = hits.slice(previousHits);
+  assert.equal(hits.slice(previousHits).filter(hit => hit.path === path).length, 1);
+  assert.deepEqual([initial.path, initial.method, initial.body, initial.custom], [path, "POST", "book=next", "origin-only"]);
+  assert.match(initial.cookie, hasVerifiedState ? /fixtureClearance=confirmed/ : /reader=initial/);
+  assert.deepEqual(redirectHits.slice(previousRedirectHits).filter(hit => hit.path === "/inspect"), [{
+    path: "/inspect", method: status === 307 ? "POST" : "GET",
+    body: status === 307 ? "book=next" : "", cookie: "", custom: "",
+  }]);
+}
+
 test("retains a private browser context and never repeats the initiating POST", async () => {
+  await checkCrossOriginPost(303, false);
+  await checkCrossOriginPost(307, false);
+  const previousRedirectHits = redirectHits.length;
+  const denied = await interactive("/cross-redirect-307");
+  assert.equal(denied.status, 502);
+  assert.deepEqual(await denied.json(), { error: "verification_origin_changed" });
+  assert.equal(redirectHits.length, previousRedirectHits);
   const previousCalls = hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length;
   const next = await interactive("/verify", { http_method: "POST", body: "search=fixture" });
   assert.equal(next.status, 202);
@@ -224,6 +255,8 @@ test("retains a private browser context and never repeats the initiating POST", 
   const ready = await scoped("render", "/verify");
   assert.equal(ready.status, 200);
   assert.match(await ready.text(), /Verified fixture content/);
+  await checkCrossOriginPost(303, true);
+  await checkCrossOriginPost(307, true);
   await Promise.all(Object.entries({
     "x-webview-user": "d",
     "x-webview-source": "e",
