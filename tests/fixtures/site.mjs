@@ -32,6 +32,24 @@ export function fixture(redirectOrigin = () => undefined) {
       res.end(pathname === "/search-ready" ? '<main><a href="/book">Navigated book</a></main>' : '<main>No books matched</main>');
       return;
     }
+    if (pathname === "/no-matches-box" || pathname === "/no-matches-contents") {
+      res.writeHead(200, { "content-type": "text/html" });
+      const style = pathname === "/no-matches-contents" ? "<style>body { display: contents; }</style>" : "";
+      res.end(style + "<main><h1>No matches found</h1><p>Try another keyword.</p></main>");
+      return;
+    }
+    if (pathname === "/contents-text" || pathname === "/contents-hidden") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<style>body, main { display: contents; }</style><main>${
+        pathname === "/contents-text" ? "Visible text directly in a boxless container" : `
+          <span style="display: none">Hidden by display</span>
+          <span style="visibility: hidden">Hidden by visibility</span>
+          <span style="opacity: 0">Hidden by opacity</span>
+          <!-- Hidden comment -->
+          <script>void "Script-only text"</script>`
+      }</main>`);
+      return;
+    }
     if (pathname === "/empty-still" || pathname === "/empty-loading") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(pathname === "/empty-loading" ? '<script>fetch("/slow")</script>' : '<script>void 0</script>');

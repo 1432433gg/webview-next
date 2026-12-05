@@ -61,7 +61,24 @@ function captureDocument() {
   const visible = (element: Element) => element.checkVisibility({
     opacityProperty: true, visibilityProperty: true,
   }) && element.getClientRects().length > 0;
-  const text = body && visible(body) ? body.innerText.replace(/[\s\u200b-\u200d\ufeff]/g, "") : "";
+  let textChars = 0;
+  if (body) {
+    const textNodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = textNodes.nextNode(); node; node = textNodes.nextNode()) {
+      const text = node.textContent?.replace(/[\s\u200b-\u200d\ufeff]/g, "");
+      const parent = node.parentElement;
+      if (!text || !parent || parent.closest("script, style, template, noscript")) continue;
+      if (getComputedStyle(parent).visibility !== "visible") continue;
+
+      // Text can have a layout box even when its container uses display: contents.
+      range.selectNodeContents(node);
+      if (!Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0)) continue;
+      let box = parent;
+      while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
+      if (box.checkVisibility({ opacityProperty: true })) textChars += text.length;
+    }
+  }
   const elements = body?.querySelectorAll("img[src], picture, svg, canvas, video, audio[controls], iframe, button, input, select, textarea, [role=button]");
   const visibleElements = Array.from(elements ?? []).reduce((count, element) => count + Number(visible(element)), 0);
   const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
@@ -70,7 +87,7 @@ function captureDocument() {
     navigationUrl: performance.getEntriesByType("navigation")[0]?.name,
     html: doctype + (document.documentElement?.outerHTML ?? ""),
     complete: document.readyState === "complete",
-    textChars: text.length,
+    textChars,
     visibleElements,
   };
 }

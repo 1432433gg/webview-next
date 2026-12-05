@@ -143,6 +143,23 @@ test("distinguishes blank, still loading, no-match and non-text documents", asyn
   }
 });
 
+test("keeps readable text in display-contents containers and ignores hidden text", async () => {
+  for (const [path, expected] of [
+    ["/no-matches-box", /<h1>No matches found<\/h1>/],
+    ["/no-matches-contents", /<h1>No matches found<\/h1>/],
+    ["/contents-text", /Visible text directly in a boxless container/],
+  ]) {
+    const page = await render(path);
+    assert.equal(page.status, 200, path);
+    assert.equal(page.headers.get("x-webview-status"), "200");
+    assert.match(await page.text(), expected);
+  }
+
+  const hidden = await render("/contents-hidden");
+  assert.equal(hidden.status, 502);
+  assert.deepEqual(await hidden.json(), { error: "empty_document" });
+});
+
 test("renders POST, request headers, page JavaScript and an explicit script", async () => {
   const response = await render("/redirect-post", {
     http_method: "POST",
