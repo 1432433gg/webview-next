@@ -63,8 +63,10 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   let textChars = 0;
   let content = "";
   let links = 0;
+  let loadingText = false;
   const chrome = "nav,header,footer,aside,button,select,[role=button],[role=navigation],h1,h2,h3,[role=progressbar],.ad,.ads,.spinner,.loading";
   const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
+  const noMatches = /^(?:(?:没有找到|沒有找到|未找到|暂无|暫無)(?:相关|相關)?(?:书籍|書籍|作品|小说|小說|搜索结果|搜尋結果)|no(?:books?matched|results|matches))[。.!！]*$/i;
   const root = document.querySelector("main,article,[role=main]") ?? body;
   if (body) {
     const textNodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -82,10 +84,16 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
       if (!box.checkVisibility({ opacityProperty: true })) continue;
       textChars += text.length;
-      if (!root?.contains(parent) || loading.test(text)) continue;
+      if (!root?.contains(parent)) continue;
       const excluded = parent.closest(chrome);
-      if (excluded && !(purpose === "search" && parent.closest("a[href]") &&
-          excluded.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome))) continue;
+      const heading = excluded?.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome);
+      if (excluded && !heading) continue;
+      // A visible pending result takes precedence over adjacent links and images.
+      if (loading.test(text)) {
+        loadingText = true;
+        continue;
+      }
+      if (heading && !(purpose === "search" && (parent.closest("a[href]") || noMatches.test(text)))) continue;
       if (parent.closest("a[href]")) {
         links++;
         if (purpose === "chapter" && /^(?:上|下|前|后|後)一?[章頁页]|^(?:目录|目錄|next|prev)/i.test(text)) continue;
@@ -104,7 +112,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     textChars,
     visibleElements,
     challenge: !!document.querySelector("form#challenge-form, #challenge-stage, [data-webview-challenge]"),
-    busy: !!root && [root, ...root.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')]
+    busy: loadingText || !!root && [root, ...root.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')]
       .some(el => el.matches('[aria-busy=true],.spinner,.loading,[role=progressbar]') && visible(el)),
     image: Array.from(root?.querySelectorAll("img") ?? []).some(img =>
       !img.closest(chrome) && img.complete && img.naturalWidth > 0 && visible(img)),

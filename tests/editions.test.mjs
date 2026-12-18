@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
@@ -11,6 +12,51 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
+  test(edition + ": pending results outrank banners, and explicit empty searches settle", async t => {
+    const renderer = new Renderer(8000, 3, undefined, undefined, undefined, edition);
+    const calls = [];
+    const image = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
+    const link = '<article><a href="/book">简体與繁體书名</a></article>';
+    const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
+    const site = createServer((req, res) => {
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      const path = req.url;
+      if (path === "/favicon.ico") return res.end();
+      calls.push([path, req.method]);
+      if (path === "/image") return res.end('<main>' + image + '</main>');
+      if (path === "/h2" || path === "/div") {
+        const tag = path.slice(1);
+        return res.end(`<main><${tag}>没有找到相关书籍</${tag}></main>`);
+      }
+      const chapter = path === "/chapter";
+      const initial = path === "/heading" ? "<h2>搜索结果</h2>" :
+        `<a href="/promo">${chapter ? image : "广告"}</a>加载中…`;
+      res.end(`<main>${initial}</main><script>
+        setTimeout(() => document.querySelector("main").innerHTML =
+          ${JSON.stringify(chapter ? paragraph : link)}, 1800)</script>`);
+    });
+    t.after(async () => {
+      await renderer.close();
+      site.closeAllConnections();
+      site.close();
+    });
+    site.listen(0, "127.0.0.1");
+    await once(site, "listening");
+    const check = async (path, purpose, expected) => {
+      const page = await renderer.render({
+        url: new URL(path, "http://127.0.0.1:" + site.address().port), purpose, wait: 0,
+        headers: {}, method: "POST", body: "q=test",
+      }, new AbortController().signal);
+      assert.equal(page.status, 200);
+      assert.equal(page.html.match(/<main>(.*?)<\/main>/s)?.[1], expected);
+      assert.deepEqual(calls.filter(([url]) => url === path), [[path, "POST"]]);
+    };
+    await Promise.all([check("/search","search",link), check("/chapter","chapter",paragraph),
+      check("/heading","search",link)]);
+    await Promise.all([check("/image","chapter",image), check("/h2","search","<h2>没有找到相关书籍</h2>"),
+      check("/div","search","<div>没有找到相关书籍</div>")]);
+  });
+
   test(edition + ": private API, delayed Chinese, capacity, cleanup and restart", async t => {
     const browsers = [];
     const renderer = new Renderer(10000, 2, async () => {
