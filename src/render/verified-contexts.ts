@@ -21,6 +21,8 @@ export class VerifiedContexts {
 
   constructor(private readonly limit = 8, private readonly lifetime = 15 * 60_000) {}
 
+  get size() { return this.entries.size; }
+
   private key(scope: SourceScope) {
     return `${scope.user}/${scope.source}`;
   }
@@ -29,13 +31,17 @@ export class VerifiedContexts {
     if (this.entries.get(key) !== entry) return;
     this.entries.delete(key);
     clearTimeout(entry.deadline);
-    await entry.context.close().catch(() => undefined);
+    if (!entry.inUse) await entry.context.close().catch(() => undefined);
   }
 
   async save(scope: SourceScope, origin: string, context: BrowserContext) {
     if (this.stopped) throw new RenderError(503, "renderer_unavailable");
     const key = this.key(scope);
     const previous = this.entries.get(key);
+    if (previous?.context === context) {
+      previous.deadline.refresh();
+      return;
+    }
     const replaced = previous ? this.remove(key, previous) : undefined;
     let evicted;
     if (this.entries.size >= this.limit) {
@@ -67,9 +73,19 @@ export class VerifiedContexts {
     entry.inUse++;
     return {
       context: entry.context,
-      release: () => { entry.inUse--; },
+      release: async () => {
+        if (--entry.inUse === 0 && this.entries.get(key) !== entry) {
+          await entry.context.close().catch(() => undefined);
+        }
+      },
       invalidate: () => this.remove(key, entry),
     };
+  }
+
+  async invalidate(scope: SourceScope) {
+    const key = this.key(scope);
+    const entry = this.entries.get(key);
+    if (entry && entry.scope.revision === scope.revision) await this.remove(key, entry);
   }
 
   async has(scope: SourceScope): Promise<boolean> {

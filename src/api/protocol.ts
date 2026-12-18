@@ -22,6 +22,7 @@ export interface RenderRequest {
   body?: string;
   script?: string;
   wait: number;
+  purpose?: "search" | "chapter" | "catalog" | "detail" | "page";
 }
 
 const bodyLimit = 1024 * 1024;
@@ -80,6 +81,9 @@ export async function readRenderRequest(req: IncomingMessage, timeout: number): 
   const body = data.body ?? undefined;
   const script = data.js_source ?? undefined;
   const wait = data.wait_ms ?? 0;
+  const purpose = data.purpose ?? "page";
+  if (purpose !== "search" && purpose !== "chapter" && purpose !== "catalog" &&
+      purpose !== "detail" && purpose !== "page") throw new RenderError(400, "invalid_request");
   if ((method !== "GET" && method !== "POST") ||
       (body !== undefined && (method !== "POST" || typeof body !== "string")) ||
       (script !== undefined && typeof script !== "string") ||
@@ -107,5 +111,5 @@ export async function readRenderRequest(req: IncomingMessage, timeout: number): 
       }
     }
   }
-  return { url, headers, method, body, script, wait };
+  return { url, headers, method, body, script, wait, purpose };
 }

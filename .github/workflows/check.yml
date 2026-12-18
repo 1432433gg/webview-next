@@ -29,19 +29,20 @@ jobs:
       - run: sh scripts/check.sh
         env:
           DEBUG: pw:browser
-      - run: docker compose -f docker/compose.yml config
-      - run: docker compose -f docker/compose.yml up --build -d --wait
-      - run: docker compose -f docker/compose.yml exec -T webview node --input-type=module - < tests/container-smoke.mjs
-      - if: failure()
-        run: docker compose -f docker/compose.yml logs webview
-      - if: always()
-        run: docker compose -f docker/compose.yml down
-      - uses: docker/setup-buildx-action@v3
-      - name: Record compressed OCI layer size
-        env:
-          ARCH: ${{ matrix.arch }}
+      - name: Build and smoke both private images
         run: |
-          docker buildx build --platform "linux/$ARCH" --provenance=false --output type=oci,dest="$RUNNER_TEMP/webview.tar" .
-          mkdir "$RUNNER_TEMP/webview-oci"
-          tar -xf "$RUNNER_TEMP/webview.tar" -C "$RUNNER_TEMP/webview-oci"
-          node scripts/image-size.mjs "$RUNNER_TEMP/webview-oci" "$ARCH" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -eu
+          export WEBVIEW_INTERACTIVE_TOKEN="$(openssl rand -hex 32)"
+          echo "::add-mask::$WEBVIEW_INTERACTIVE_TOKEN"
+          compose() { docker compose -f docker/compose.yml "$@"; }
+          trap 'compose logs webview; compose down' EXIT
+          for WEBVIEW_EDITION in lite full; do
+            export WEBVIEW_EDITION
+            compose up --build -d --wait
+            docker image inspect "webview-next:2.0.0-$WEBVIEW_EDITION" --format '{{.Id}} {{.Architecture}} {{.Size}}'
+            compose exec -T webview ls /opt/playwright
+            compose exec -T webview fc-match :lang=zh-cn
+            compose exec -T webview node --input-type=module - < tests/container-smoke.mjs
+            compose down
+          done
+          trap - EXIT

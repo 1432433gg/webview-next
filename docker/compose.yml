@@ -2,6 +2,11 @@ services:
   webview:
     build:
       context: ..
+      args:
+        EDITION: ${WEBVIEW_EDITION:-lite}
+    image: webview-next:2.0.0-${WEBVIEW_EDITION:-lite}
+    environment:
+      WEBVIEW_INTERACTIVE_TOKEN: ${WEBVIEW_INTERACTIVE_TOKEN:?Set a random shared service secret}
     init: true
     shm_size: 256m
     security_opt:

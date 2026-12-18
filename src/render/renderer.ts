@@ -56,12 +56,17 @@ async function navigateResponse(
   throw new RenderError(502, "too_many_site_redirects");
 }
 
-function captureDocument() {
+function captureDocument(purpose: RenderRequest["purpose"]) {
   const body = document.body;
   const visible = (element: Element) => element.checkVisibility({
     opacityProperty: true, visibilityProperty: true,
   }) && element.getClientRects().length > 0;
   let textChars = 0;
+  let content = "";
+  let links = 0;
+  const chrome = "nav,header,footer,aside,button,select,[role=button],[role=navigation],h1,h2,h3,[role=progressbar],.ad,.ads,.spinner,.loading";
+  const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
+  const root = document.querySelector("main,article,[role=main]") ?? body;
   if (body) {
     const textNodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
@@ -76,7 +81,14 @@ function captureDocument() {
       if (!Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0)) continue;
       let box = parent;
       while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
-      if (box.checkVisibility({ opacityProperty: true })) textChars += text.length;
+      if (!box.checkVisibility({ opacityProperty: true })) continue;
+      textChars += text.length;
+      if (!root?.contains(parent) || parent.closest(chrome) || loading.test(text)) continue;
+      if (parent.closest("a[href]")) {
+        links++;
+        if (purpose === "chapter" && /^(?:上|下|前|后|後)一?[章頁页]|^(?:目录|目錄|next|prev)/i.test(text)) continue;
+      }
+      content += text;
     }
   }
   const elements = body?.querySelectorAll("img[src], picture, svg, canvas, video, audio[controls], iframe, button, input, select, textarea, [role=button]");
@@ -89,6 +101,12 @@ function captureDocument() {
     complete: document.readyState === "complete",
     textChars,
     visibleElements,
+    challenge: !!document.querySelector("form#challenge-form, #challenge-stage, [data-webview-challenge]"),
+    busy: !!root && [root, ...root.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')]
+      .some(el => el.matches('[aria-busy=true],.spinner,.loading,[role=progressbar]') && visible(el)),
+    image: Array.from(root?.querySelectorAll("img") ?? []).some(img =>
+      !img.closest(chrome) && img.complete && img.naturalWidth > 0 && visible(img)),
+    content, links,
   };
 }
 
@@ -102,22 +120,41 @@ export class Renderer {
   private active = 0;
   private readonly verifying = new Set<string>();
   private closing = false;
+  private idle?: NodeJS.Timeout;
+
+  private scheduleIdle() {
+    clearTimeout(this.idle);
+    if (this.active || this.closing || !this.browser) return;
+    this.idle = setTimeout(() => {
+      if (this.verified.size) return this.scheduleIdle();
+      const previous = this.browser;
+      this.browser = undefined;
+      void previous?.then(browser => browser.close()).catch(() => undefined);
+    }, this.idleMs).unref();
+  }
+
+  invalidate(scope: SourceScope) {
+    return this.verified.invalidate(scope);
+  }
 
   constructor(
     private readonly timeout: number,
     private readonly capacity: number,
     private readonly launch: () => Promise<Browser> = () => chromium.launch({
       chromiumSandbox: true,
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      channel: this.edition === "full" ? "chromium" : undefined,
       timeout,
     }),
     readonly verification = new VerificationSessions(),
     private readonly verified = new VerifiedContexts(),
+    readonly edition: "lite" | "full" = "full",
+    private readonly idleMs = 60_000,
   ) {}
 
   private getBrowser(): Promise<Browser> {
     this.browser ??= this.launch().then(browser => {
-      browser.once("disconnected", () => { this.browser = undefined; });
+      const current = this.browser;
+      browser.once("disconnected", () => { if (this.browser === current) this.browser = undefined; });
       return browser;
     }).catch(() => {
       this.browser = undefined;
@@ -128,6 +165,7 @@ export class Renderer {
 
   async close(): Promise<void> {
     this.closing = true;
+    clearTimeout(this.idle);
     await this.verification.closeAll();
     await this.verified.close();
     await this.browser?.then(browser => browser.close(), () => undefined);
@@ -143,15 +181,12 @@ export class Renderer {
     if (this.active >= this.capacity) {
       throw new RenderError(503, "renderer_busy");
     }
-    const interactive = options?.interactive ?? false;
+    const interactive = this.edition === "full" && !!options?.interactive;
     const owner = interactive ? options?.scope.user : undefined;
     if (owner && this.verifying.has(owner)) {
       throw new RenderError(409, "verification_already_running");
     }
-    if (owner && this.verifying.size >= Math.max(1, this.capacity - 1)) {
-      throw new RenderError(503, "verification_busy");
-    }
-    if (owner) this.verifying.add(owner);
+    clearTimeout(this.idle);
     this.active++;
     const started = performance.now();
     const deadline = started + this.timeout;
@@ -184,9 +219,10 @@ export class Renderer {
       if (released) return;
       released = true;
       await closeContext();
-      lease?.release();
-      if (owner) this.verifying.delete(owner);
+      await lease?.release();
+      if (owner && retained) this.verifying.delete(owner);
       this.active--;
+      this.scheduleIdle();
     };
     let isSettledBlank = () => false;
     let blankAtDeadline = false;
@@ -196,7 +232,7 @@ export class Renderer {
     };
     signal.addEventListener("abort", abortRender, { once: true });
     try {
-      if (options && !interactive) {
+      if (options) {
         lease = await this.verified.borrow(options.scope, input.url.origin);
       }
       const browser = await this.getBrowser();
@@ -249,7 +285,7 @@ export class Renderer {
           }
         });
       }
-      if (interactive) context.on("page", closePopup);
+      if (interactive && !lease) context.on("page", closePopup);
       const actualUrl = new URL(url);
       actualUrl.hash = "";
       const firstDocument = async (route: import("playwright").Route) => {
@@ -303,6 +339,9 @@ export class Renderer {
         while (challenged && Date.now() < until) await wait(100, undefined, { signal });
       }
       let ranScript = false;
+      let stableSince = 0;
+      let previous = "";
+      let readyAfter = 0;
       const pending = (html = "", url = target.url()): RenderedPage => ({ html, url, status, challenged: true });
       const collect = async (): Promise<RenderedPage | undefined> => {
         if (target.url() === "about:blank") return undefined;
@@ -312,14 +351,19 @@ export class Renderer {
         const generation = revision;
         try {
           stage = "document";
-          const snapshot = await target.evaluate(captureDocument);
+          const snapshot = await target.evaluate(captureDocument, input.purpose);
           if (generation !== revision || target.url() !== snapshot.url ||
               !matchesResponse(snapshot.navigationUrl ?? snapshot.url)) return undefined;
-          if (challenged) return pending(snapshot.html, snapshot.url);
+          if (challenged || snapshot.challenge) {
+            previous = "";
+            readyAfter = performance.now() + input.wait;
+            return pending(snapshot.html, snapshot.url);
+          }
           if (!ranScript && input.script?.trim()) {
             stage = "script";
             ranScript = true;
             await target.evaluate(input.script);
+            readyAfter = performance.now() + input.wait;
             return undefined;
           }
           observation = {
@@ -334,6 +378,25 @@ export class Renderer {
             return undefined;
           }
           blankDocument = undefined;
+          if (successful) {
+            const now = performance.now();
+            if (now < readyAfter) return undefined;
+            const signature = JSON.stringify([generation, snapshot.url, snapshot.content, snapshot.image]);
+            if (signature !== previous || snapshot.busy) {
+              previous = signature;
+              stableSince = now;
+            }
+            // A heading or a navigation control is not a result. Allow text-only
+            // results (including "no matches") and decoded comic pages to settle.
+            const typed = input.purpose && input.purpose !== "page";
+            const image = snapshot.image && input.purpose !== "search" && input.purpose !== "catalog";
+            if (snapshot.busy || (typed && !snapshot.content && !image)) return undefined;
+            const ambiguous = !snapshot.content ||
+              (input.purpose === "search" && !snapshot.links) ||
+              (input.purpose === "chapter" && snapshot.content.length < 10);
+            const settle = ambiguous ? 1300 : typed || retained ? 450 : 150;
+            if (now - stableSince < settle || (outstanding.size && now - stableSince < 2200)) return undefined;
+          }
           return { html: snapshot.html, url: snapshot.url, status, challenged: false };
         } catch (error) {
           if (navigationRace(error)) return undefined;
@@ -342,7 +405,8 @@ export class Renderer {
       };
 
       stage = "script";
-      if (!challenged && input.script?.trim() && matchesResponse(target.url())) {
+      if (!challenged && input.script?.trim() && matchesResponse(target.url()) &&
+          !(await target.evaluate(captureDocument, input.purpose)).challenge) {
         ranScript = true;
         try {
           await target.evaluate(input.script);
@@ -370,12 +434,15 @@ export class Renderer {
       }
       signal.throwIfAborted();
       if (interactive && document.challenged && options) {
+        if (this.verifying.has(options.scope.user)) throw failure(409, "verification_already_running");
+        if (this.verifying.size >= Math.max(1, this.capacity - 1)) throw failure(503, "verification_busy");
+        this.verifying.add(options.scope.user);
         const scopedContext = context;
         const sessionId = this.verification.keep(target, release, async () => (await collect()) ?? pending(), async () => {
           if (httpUrl(target.url()).origin !== input.url.origin) {
             throw new RenderError(502, "verification_origin_changed");
           }
-          scopedContext.off("page", closePopup);
+          if (!lease) scopedContext.off("page", closePopup);
           await this.verified.save(options.scope, input.url.origin, scopedContext);
           promoted = true;
         });

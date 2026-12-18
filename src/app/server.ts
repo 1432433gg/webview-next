@@ -41,11 +41,13 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
       json(res, 200, { status: "ok" });
       return;
     }
+    const capabilities = req.url === "/capabilities";
+    const invalidate = req.url === "/verification/invalidate";
     const session = /^\/verification\/([a-f0-9-]{36})\/(frame|input|result|accept|close)$/.exec(req.url ?? "");
     const workspace = req.url === "/verification/start";
     const scoped = req.url === "/verification/render";
     const status = req.url === "/verification/status";
-    if (req.url !== "/render.html" && !session && !workspace && !scoped && !status) {
+    if (req.url !== "/render.html" && !session && !workspace && !scoped && !status && !capabilities && !invalidate) {
       json(res, 404, { error: "not_found" });
       return;
     }
@@ -62,9 +64,19 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
     const client = new AbortController();
     res.once("close", () => client.abort());
     try {
-      if ((session || workspace || scoped || status) && !authorized) {
+      if (!authorized) {
         throw new RenderError(404, "not_found");
       }
+      if (capabilities) {
+        json(res, 200, { version: 2, edition: renderer.edition, timeout_ms: timeout });
+        return;
+      }
+      if (invalidate) {
+        await renderer.invalidate(sourceScope(req));
+        json(res, 200, { cleared: true });
+        return;
+      }
+      if (session && renderer.edition !== "full") throw new RenderError(404, "not_found");
       if (session?.[1]) {
         const id = session[1];
         const operation = session[2];
@@ -98,7 +110,7 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
         return;
       }
       const input = await readRenderRequest(req, timeout);
-      const options = workspace || scoped ? { scope: sourceScope(req), interactive: workspace } : undefined;
+      const options = workspace || scoped ? { scope: sourceScope(req), interactive: workspace && renderer.edition === "full" } : undefined;
       const page = await renderer.render(input, client.signal, options);
       if ("sessionId" in page) {
         res.once("close", () => {

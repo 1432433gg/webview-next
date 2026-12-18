@@ -25,7 +25,7 @@ const renderer = new Renderer(timeout, 3, async () => {
   }
   browser = await chromium.launch({
     chromiumSandbox: true,
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    channel: "chromium",
   });
   return browser;
 }, new VerificationSessions(4000, 12000), new VerifiedContexts(4, 12000));
@@ -52,6 +52,7 @@ after(async () => {
 function render(path = "/inspect", options = {}, signal) {
   return fetch(serviceUrl + "/render.html", {
     method: "POST",
+    headers: { "x-webview-interactive-token": token },
     body: JSON.stringify({ url: siteUrl + path, ...options }),
     signal,
   });
@@ -344,7 +345,7 @@ test("retains a private browser context and never repeats the initiating POST", 
   assert.equal((await action(pending.sessionId, "input", { kind: "text", text: "fixture", origin: frame.origin })).status, 200);
   assert.equal((await action(pending.sessionId, "input", { kind: "key", key: "Enter", origin: frame.origin })).status, 200);
   let result;
-  for (let attempt = 0; attempt < 20; attempt++) {
+  for (let attempt = 0; attempt < 50; attempt++) {
     result = await action(pending.sessionId, "result");
     if (result.status === 200) break;
     assert.equal(result.status, 202);
@@ -357,7 +358,7 @@ test("retains a private browser context and never repeats the initiating POST", 
   assert.equal(hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length, previousCalls + 1);
   assert.equal((await action(pending.sessionId, "accept")).status, 200);
   assert.equal((await action(pending.sessionId, "accept")).status, 410);
-  const ready = await scoped("render", "/verify");
+  const ready = await interactive("/verify");
   assert.equal(ready.status, 200);
   assert.match(await ready.text(), /Verified fixture content/);
   await checkCrossOriginPost(303, true);

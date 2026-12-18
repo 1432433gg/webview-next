@@ -1,31 +1,33 @@
 # WebView Next
 
-Reader Next 的独立动态网页渲染服务。Chromium 加载页面并运行页面 JavaScript，服务将渲染后的 DOM 作为 HTML 返回。服务无需 Reader 的数据库或数据目录。
+A private renderer for Reader Next. Install one edition from this checkout with Node 24 or Docker Compose. Lite uses Chromium Headless Shell. Full uses complete Chromium in headless mode and can hold a site prompt for a human. Both images include Noto CJK and run sandboxed as the node user.
 
-## 本地开发
+## Fresh installation
 
-需要 Node.js 24 和 npm。
+Generate a random service key once with `openssl rand -hex 32`. Supply it as WEBVIEW_INTERACTIVE_TOKEN to both services through private environment files. Keep it out of source control and browser configuration. Use a new renderer container. Keep Reader's storage intact.
 
-```sh
+~~~sh
+export WEBVIEW_EDITION=lite  # or full
+# Export WEBVIEW_INTERACTIVE_TOKEN from your secret store first
+docker compose -f docker/compose.yml up --build -d --wait
+docker compose -f docker/compose.yml exec -T webview node --input-type=module - < tests/container-smoke.mjs
+~~~
+
+Local image names are webview-next:2.0.0-lite and webview-next:2.0.0-full. Build on native Linux amd64 or arm64. Use the included seccomp profile and a host that permits sandboxed user namespaces. Do not disable the sandbox.
+
+On one host attach Reader to the same private Compose network with REMOTE_WEBVIEW_URL=http://webview:8050. Do not publish the renderer port. Across hosts bind only on a private VPN interface, restrict inbound access to Reader and use the VPN address or an authenticated TLS tunnel. A healthy process with a missing or mismatched caller key returns 404 on private calls. A missing server key prevents startup. Only allow trusted sources and restrict outbound access to sensitive networks at the host boundary.
+
+## Development
+
+~~~sh
 npm ci
-npx playwright install chromium --only-shell
+npx playwright install --with-deps chromium
 npm test
 npm run build
 npm start
-```
+~~~
 
-Linux 可加 `--with-deps` 安装浏览器系统依赖。默认访问 `http://localhost:8050/health`。环境变量见 [.env.example](.env.example)。
-
-## 容器
-
-```sh
-docker compose -f docker/compose.yml up --build -d --wait
-docker compose -f docker/compose.yml down
-```
-
-Compose 示例通过容器内部健康检查验证启动。与 Reader 共用 Compose 网络时，可用 `http://webview:8050` 访问。服务和 Chromium 在容器内以普通用户运行，且启用 Chromium 沙盒。仅将此服务接入可信调用者所在的私有网络，因为调用者可以要求浏览器访问目标 HTTP(S) URL 和执行页内脚本。
-
-[接口说明](docs/api.md)提供请求字段、站点状态和错误约定。
+Use the same environment variables locally. See [API](docs/api.md) and [.env.example](.env.example). Run node tests/measure.mjs output shell full headed on a desktop or under Xvfb to compare synthetic pages.
 
 ## 致谢
 
