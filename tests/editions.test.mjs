@@ -12,6 +12,57 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
+  test(edition + ": promotional nodes cannot finish a pending fetch or timer", async t => {
+    const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
+    const requests = [];
+    const article = '<article><a href="/book">简体與繁體书名</a></article>';
+    const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
+    const image = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
+    const site = createServer((req, res) => {
+      requests.push([req.method, req.url]);
+      if (req.url.startsWith("/slow/")) return setTimeout(() => res.end("ready"), 3500);
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      if (req.url === "/comic") return res.end('<main><a href="/next">' + image + '</a></main>');
+      const [, mode, purpose] = req.url.split("/");
+      const search = purpose === "search";
+      const ad = search ? '<a class="banner" aria-label="广告" href="/promo">广告</a>' :
+        '<a href="/promo">' + image.replace("<img", '<img alt="广告"') + '</a>';
+      const insert = 'document.getElementById("result").innerHTML=' + JSON.stringify(search ? article : paragraph);
+      const script = mode === "fetch" ? `fetch("/slow/${purpose}").then(r=>r.text()).then(()=>${insert})` :
+        `setTimeout(()=>${insert},2600)`;
+      res.end(`<main>${ad}<div id="result"></div><script>${script}</script></main>`);
+    });
+    t.after(async () => {
+      await renderer.close();
+      site.closeAllConnections();
+      site.close();
+    });
+    site.listen(0, "127.0.0.1");
+    await once(site, "listening");
+    const render = async (path, purpose) => {
+      const search = purpose === "search";
+      const page = await renderer.render({
+        url: new URL(path, "http://127.0.0.1:" + site.address().port), purpose, wait: 0,
+        headers: {}, method: search ? "POST" : "GET", body: search ? "q=fixture" : undefined,
+      }, new AbortController().signal);
+      assert.equal(page.status, 200);
+      assert.deepEqual(requests.filter(([,url]) => url === path), [[search ? "POST" : "GET", path]]);
+      return page.html.replace(/<script\b[^>]*>.*?<\/script>/gis, "");
+    };
+    assert.match(await render("/comic", "chapter"), /<a href="\/next"><img/);
+    for (const mode of ["fetch", "timer"]) {
+      requests.length = 0;
+      await Promise.all(["search", "chapter"].map(async purpose => {
+        const start = performance.now();
+        const html = await render(`/${mode}/${purpose}`, purpose);
+        const result = html.match(/<div id="result">(.*?)<\/div>/s)?.[1];
+        assert.equal(result, purpose === "search" ? article : paragraph);
+        assert.equal(requests.filter(([,url]) => url === "/slow/" + purpose).length, mode === "fetch" ? 1 : 0);
+        t.diagnostic(JSON.stringify({edition, mode, purpose, wait:0, ms:Math.round(performance.now()-start), result}));
+      }));
+    }
+  });
+
   test(edition + ": pending results outrank banners, and explicit empty searches settle", async t => {
     const renderer = new Renderer(8000, 3, undefined, undefined, undefined, edition);
     const calls = [];

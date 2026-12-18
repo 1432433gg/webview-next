@@ -68,6 +68,22 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
   const noMatches = /^(?:(?:没有找到|沒有找到|未找到|暂无|暫無)(?:相关|相關)?(?:书籍|書籍|作品|小说|小說|搜索结果|搜尋結果)|no(?:books?matched|results|matches))[。.!！]*$/i;
   const root = document.querySelector("main,article,[role=main]") ?? body;
+  // Keep promotions in the returned DOM, but never count their text, links
+  // or decoded images as evidence that the requested content has arrived.
+  const promoLabel = /^(?:广告|廣告|推广|推廣|赞助|贊助|ads?|advertisement|sponsored|promotion)$/i;
+  const promoContainer = ".advertisement,.sponsored,.promo,.adsbygoogle,[data-ad],[data-ad-slot],a[rel~=sponsored i],a.banner";
+  const promotional = (element: Element) => {
+    if (element.closest(promoContainer)) return true;
+    const link = element.closest("a[href]");
+    if (link instanceof HTMLAnchorElement && /^\/(?:ads?|advertising|promo|promotion)(?:\/|$)/i.test(link.pathname)) return true;
+    for (let node: Element | null = element; node && node !== root; node = node.parentElement) {
+      for (const attr of ["aria-label", "alt", "title"]) {
+        const label = node.getAttribute(attr);
+        if (label && promoLabel.test(label.trim())) return true;
+      }
+    }
+    return false;
+  };
   if (body) {
     const textNodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
@@ -93,6 +109,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
         loadingText = true;
         continue;
       }
+      if (promoLabel.test(text) || promotional(parent)) continue;
       if (heading && !(purpose === "search" && (parent.closest("a[href]") || noMatches.test(text)))) continue;
       if (parent.closest("a[href]")) {
         links++;
@@ -115,7 +132,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     busy: loadingText || !!root && [root, ...root.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')]
       .some(el => el.matches('[aria-busy=true],.spinner,.loading,[role=progressbar]') && visible(el)),
     image: Array.from(root?.querySelectorAll("img") ?? []).some(img =>
-      !img.closest(chrome) && img.complete && img.naturalWidth > 0 && visible(img)),
+      !img.closest(chrome) && !promotional(img) && img.complete && img.naturalWidth > 0 && visible(img)),
     content, links,
   };
 }
@@ -390,6 +407,7 @@ export class Renderer {
           };
           const successful = status >= 200 && status < 300;
           if (successful && !snapshot.textChars && !snapshot.visibleElements) {
+            previous = "";
             blankDocument = snapshot.complete ? { revision: generation, url: snapshot.url } : undefined;
             return undefined;
           }
@@ -397,16 +415,19 @@ export class Renderer {
           if (successful) {
             const now = performance.now();
             if (now < readyAfter) return undefined;
-            const signature = JSON.stringify([generation, snapshot.url, snapshot.content, snapshot.image]);
-            if (signature !== previous || snapshot.busy) {
+            // Start the settle clock only after positive content evidence.
+            // Neither network idleness nor the fetch grace period supplies it.
+            const typed = input.purpose && input.purpose !== "page";
+            const image = snapshot.image && input.purpose !== "search" && input.purpose !== "catalog";
+            if (snapshot.busy || (typed && !snapshot.content && !image)) {
+              previous = "";
+              return undefined;
+            }
+            const signature = JSON.stringify([generation, snapshot.url, snapshot.content, image, snapshot.links]);
+            if (signature !== previous) {
               previous = signature;
               stableSince = now;
             }
-            // A heading or a navigation control is not a result. Allow text-only
-            // results (including "no matches") and decoded comic pages to settle.
-            const typed = input.purpose && input.purpose !== "page";
-            const image = snapshot.image && input.purpose !== "search" && input.purpose !== "catalog";
-            if (snapshot.busy || (typed && !snapshot.content && !image)) return undefined;
             const ambiguous = !snapshot.content ||
               (input.purpose === "search" && !snapshot.links) ||
               (input.purpose === "chapter" && snapshot.content.length < 10);
