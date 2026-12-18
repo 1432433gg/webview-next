@@ -324,10 +324,11 @@ test("retains a private browser context and never repeats the initiating POST", 
   await checkCrossOriginPost(303, false);
   await checkCrossOriginPost(307, false);
   const previousRedirectHits = redirectHits.length;
-  const denied = await interactive("/cross-redirect-307");
-  assert.equal(denied.status, 502);
-  assert.deepEqual(await denied.json(), { error: "verification_origin_changed" });
-  assert.equal(redirectHits.length, previousRedirectHits);
+  const isolated = await interactive("/cross-redirect-307", {headers:{cookie:"only=initial","x-test":"private"}});
+  assert.equal(isolated.status, 200);
+  assert.equal(redirectHits.length, previousRedirectHits + 1);
+  assert.equal(redirectHits.at(-1).cookie, "");
+  assert.equal(redirectHits.at(-1).custom, "");
   const previousCalls = hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length;
   const next = await interactive("/verify", { http_method: "POST", body: "search=fixture" });
   assert.equal(next.status, 202);

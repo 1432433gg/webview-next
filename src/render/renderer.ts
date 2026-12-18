@@ -13,7 +13,7 @@ async function navigateResponse(
   input: RenderRequest,
   signal: AbortSignal,
   deadline: number,
-  isolateRedirect?: () => Promise<BrowserContext>,
+  isolateRedirect: () => Promise<BrowserContext>,
 ) {
   let url = input.url;
   let method = input.method;
@@ -25,7 +25,6 @@ async function navigateResponse(
   for (let hop = 0; hop <= 10; hop++) {
     signal.throwIfAborted();
     if (!isolated && url.origin !== input.url.origin) {
-      if (!isolateRedirect) throw new RenderError(502, "verification_origin_changed");
       // Continue at this hop in a fresh context, without sending the first request again.
       context = await isolateRedirect();
       isolated = true;
@@ -83,7 +82,10 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
       if (!box.checkVisibility({ opacityProperty: true })) continue;
       textChars += text.length;
-      if (!root?.contains(parent) || parent.closest(chrome) || loading.test(text)) continue;
+      if (!root?.contains(parent) || loading.test(text)) continue;
+      const excluded = parent.closest(chrome);
+      if (excluded && !(purpose === "search" && parent.closest("a[href]") &&
+          excluded.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome))) continue;
       if (parent.closest("a[href]")) {
         links++;
         if (purpose === "chapter" && /^(?:上|下|前|后|後)一?[章頁页]|^(?:目录|目錄|next|prev)/i.test(text)) continue;
@@ -181,7 +183,7 @@ export class Renderer {
     if (this.active >= this.capacity) {
       throw new RenderError(503, "renderer_busy");
     }
-    const interactive = this.edition === "full" && !!options?.interactive;
+    let interactive = this.edition === "full" && !!options?.interactive;
     const owner = interactive ? options?.scope.user : undefined;
     if (owner && this.verifying.has(owner)) {
       throw new RenderError(409, "verification_already_running");
@@ -219,6 +221,7 @@ export class Renderer {
       if (released) return;
       released = true;
       await closeContext();
+      if (retained && !promoted) await lease?.invalidate();
       await lease?.release();
       if (owner && retained) this.verifying.delete(owner);
       this.active--;
@@ -253,8 +256,10 @@ export class Renderer {
           url: input.url.origin,
         }] : [];
       });
-      if (!lease && cookies.length) {
-        await context.addCookies(cookies);
+      if (cookies.length) {
+        const existing = lease ? await context.cookies(input.url.href) : [];
+        const additions = cookies.filter(cookie => !existing.some(saved => saved.name === cookie.name));
+        if (additions.length) await context.addCookies(additions);
       }
 
       stage = "navigation";
@@ -263,7 +268,10 @@ export class Renderer {
         redirectContext.setDefaultTimeout(this.timeout);
         return redirectContext;
       };
-      const { response, url } = await navigateResponse(context, input, signal, deadline, interactive ? undefined : isolateRedirect);
+      const { response, url } = await navigateResponse(context, input, signal, deadline, isolateRedirect);
+      // A redirect may render public content, but it must not transfer the
+      // original site's permission to open or retain a prompt.
+      if (redirectContext) interactive = false;
       const origin = interactive || (lease && !redirectContext) ? input.url.origin : undefined;
       const target = await (redirectContext ?? context).newPage();
       page = target;
@@ -394,7 +402,7 @@ export class Renderer {
             const ambiguous = !snapshot.content ||
               (input.purpose === "search" && !snapshot.links) ||
               (input.purpose === "chapter" && snapshot.content.length < 10);
-            const settle = ambiguous ? 1300 : typed || retained ? 450 : 150;
+            const settle = ambiguous ? 1300 : (typed || retained ? 450 : 150);
             if (now - stableSince < settle || (outstanding.size && now - stableSince < 2200)) return undefined;
           }
           return { html: snapshot.html, url: snapshot.url, status, challenged: false };
