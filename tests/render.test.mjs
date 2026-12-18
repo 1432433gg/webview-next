@@ -326,9 +326,12 @@ test("retains a private browser context and never repeats the initiating POST", 
   const previousRedirectHits = redirectHits.length;
   const isolated = await interactive("/cross-redirect-307", {headers:{cookie:"only=initial","x-test":"private"}});
   assert.equal(isolated.status, 200);
-  assert.equal(redirectHits.length, previousRedirectHits + 1);
-  assert.equal(redirectHits.at(-1).cookie, "");
-  assert.equal(redirectHits.at(-1).custom, "");
+  const redirected = redirectHits.slice(previousRedirectHits);
+  assert.deepEqual(redirected.filter(hit => hit.path !== "/favicon.ico").map(hit => hit.path), ["/inspect"]);
+  for (const hit of redirected) {
+    assert.equal(hit.cookie, "");
+    assert.equal(hit.custom, "");
+  }
   const previousCalls = hits.filter(hit => hit.path === "/verify" && hit.method === "POST").length;
   const next = await interactive("/verify", { http_method: "POST", body: "search=fixture" });
   assert.equal(next.status, 202);
