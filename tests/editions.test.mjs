@@ -12,6 +12,59 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
+  test(edition + ": a sponsored sibling cannot mask the main result", async t => {
+    const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
+    const requests = [];
+    const article = '<article><a href="/book">简体與繁體书名</a></article>';
+    const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
+    const ad = '<a rel="sponsored" href="/promo">广告</a>';
+    const site = createServer((req, res) => {
+      requests.push([req.method, req.url]);
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      const [, wrapper, purpose] = req.url.split("/");
+      if (wrapper === "landmark") {
+        return res.end(`<article aria-busy="true">加载中…</article><main hidden>Old</main>
+          <div role="main"><a href="/next"><img width="48" height="28"
+          src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E"></a></div>`);
+      }
+      if (wrapper === "articles") {
+        return res.end(`<article>${ad}</article><article class="sponsored" aria-busy="true">加载中…</article>${article}`);
+      }
+      if (wrapper === "body") return res.end(`<article class="sponsored">${ad}</article>${paragraph}`);
+      if (!["article", "div"].includes(wrapper)) return res.writeHead(404).end();
+      const result = purpose === "search" ? article : paragraph;
+      res.end(`<!doctype html><${wrapper} class="sponsored">${ad}</${wrapper}><main id="result"></main>
+        <script>setTimeout(()=>document.querySelector("main").innerHTML=${JSON.stringify(result)},1200)</script>`);
+    });
+    t.after(async () => {
+      await renderer.close();
+      site.closeAllConnections();
+      site.close();
+    });
+    site.listen(0, "127.0.0.1");
+    await once(site, "listening");
+    const check = async (wrapper, purpose) => {
+      const start = performance.now();
+      const path = `/${wrapper}/${purpose}`;
+      const method = purpose === "search" ? "POST" : "GET";
+      const page = await renderer.render({
+        url: new URL(path, "http://127.0.0.1:" + site.address().port), purpose, wait: 0,
+        headers: {}, method, body: method === "POST" ? "q=fixture" : undefined,
+      }, new AbortController().signal);
+      assert.equal(page.status, 200);
+      assert.deepEqual(requests.filter(([,url]) => url === path), [[method, path]]);
+      const html = page.html.replace(/<script\b[^>]*>.*?<\/script>/gis, "");
+      if (wrapper === "landmark") return assert.match(html, /<div role="main"><a href="\/next"><img/);
+      if (wrapper === "articles") return assert.ok(html.includes(article));
+      if (wrapper === "body") return assert.ok(html.includes(paragraph));
+      const result = html.match(/<main id="result">(.*?)<\/main>/s)?.[1];
+      assert.equal(result, purpose === "search" ? article : paragraph);
+      t.diagnostic(JSON.stringify({edition, wrapper, purpose, method, wait:0, ms:Math.round(performance.now()-start), result}));
+    };
+    await Promise.all(["article", "div"].flatMap(tag => ["search", "chapter"].map(p => check(tag, p))));
+    await Promise.all([check("landmark","chapter"), check("articles","search"), check("body","chapter")]);
+  });
+
   test(edition + ": promotional nodes cannot finish a pending fetch or timer", async t => {
     const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
     const requests = [];

@@ -67,20 +67,34 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   const chrome = "nav,header,footer,aside,button,select,[role=button],[role=navigation],h1,h2,h3,[role=progressbar],.ad,.ads,.spinner,.loading";
   const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
   const noMatches = /^(?:(?:没有找到|沒有找到|未找到|暂无|暫無)(?:相关|相關)?(?:书籍|書籍|作品|小说|小說|搜索结果|搜尋結果)|no(?:books?matched|results|matches))[。.!！]*$/i;
-  const root = document.querySelector("main,article,[role=main]") ?? body;
   // Keep promotions in the returned DOM, but never count their text, links
   // or decoded images as evidence that the requested content has arrived.
   const promoLabel = /^(?:广告|廣告|推广|推廣|赞助|贊助|ads?|advertisement|sponsored|promotion)$/i;
-  const promoContainer = ".advertisement,.sponsored,.promo,.adsbygoogle,[data-ad],[data-ad-slot],a[rel~=sponsored i],a.banner";
+  const promoContainer = ".ad,.ads,.advertisement,.sponsored,.promo,.adsbygoogle,[data-ad],[data-ad-slot],a[rel~=sponsored i],a.banner";
   const promotional = (element: Element) => {
     if (element.closest(promoContainer)) return true;
     const link = element.closest("a[href]");
     if (link instanceof HTMLAnchorElement && /^\/(?:ads?|advertising|promo|promotion)(?:\/|$)/i.test(link.pathname)) return true;
-    for (let node: Element | null = element; node && node !== root; node = node.parentElement) {
+    for (let node: Element | null = element; node && node !== body; node = node.parentElement) {
       for (const attr of ["aria-label", "alt", "title"]) {
         const label = node.getAttribute(attr);
         if (label && promoLabel.test(label.trim())) return true;
       }
+    }
+    return false;
+  };
+  // Selector lists follow document order. Prefer main landmarks even while
+  // empty, then consider all eligible articles, then the unstructured page.
+  const regions = (selector: string) => Array.from(body?.querySelectorAll(selector) ?? []).filter(el =>
+    !el.closest("nav,header,footer,aside,[role=navigation],[hidden],[inert]") && !promotional(el) &&
+    (visible(el) || getComputedStyle(el).display === "contents"));
+  let roots = regions("main,[role=main]");
+  if (!roots.length) roots = regions("article");
+  if (!roots.length && body) roots = [body];
+  const selected = new Set(roots);
+  const inRegion = (el: Element) => {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      if (selected.has(node)) return !promotional(el);
     }
     return false;
   };
@@ -100,7 +114,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
       if (!box.checkVisibility({ opacityProperty: true })) continue;
       textChars += text.length;
-      if (!root?.contains(parent)) continue;
+      if (!inRegion(parent)) continue;
       const excluded = parent.closest(chrome);
       const heading = excluded?.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome);
       if (excluded && !heading) continue;
@@ -109,7 +123,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
         loadingText = true;
         continue;
       }
-      if (promoLabel.test(text) || promotional(parent)) continue;
+      if (promoLabel.test(text)) continue;
       if (heading && !(purpose === "search" && (parent.closest("a[href]") || noMatches.test(text)))) continue;
       if (parent.closest("a[href]")) {
         links++;
@@ -129,10 +143,10 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     textChars,
     visibleElements,
     challenge: !!document.querySelector("form#challenge-form, #challenge-stage, [data-webview-challenge]"),
-    busy: loadingText || !!root && [root, ...root.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')]
-      .some(el => el.matches('[aria-busy=true],.spinner,.loading,[role=progressbar]') && visible(el)),
-    image: Array.from(root?.querySelectorAll("img") ?? []).some(img =>
-      !img.closest(chrome) && !promotional(img) && img.complete && img.naturalWidth > 0 && visible(img)),
+    busy: loadingText || Array.from(document.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]'))
+      .some(el => inRegion(el) && visible(el)),
+    image: Array.from(body?.querySelectorAll("img") ?? []).some(img =>
+      inRegion(img) && !img.closest(chrome) && img.complete && img.naturalWidth > 0 && visible(img)),
     content, links,
   };
 }
