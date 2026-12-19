@@ -12,6 +12,63 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
+  test(edition + ": chapter text beside promotion-only articles survives both marker placements", async t => {
+    const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
+    const key = randomBytes(32).toString("hex");
+    const service = createRenderServer(renderer, 12000, key);
+    const hits = [];
+    const ad = '<a rel="sponsored" href="/promo">广告</a>';
+    const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
+    const image = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
+    const site = createServer((req, res) => {
+      if (req.url === "/favicon.ico") return res.writeHead(404).end();
+      hits.push([req.method, req.url]);
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      if (req.url === "/ad-only") return res.end(`<article>${ad}</article>`);
+      if (req.url === "/mixed-text" || req.url === "/mixed-image") {
+        // An unrelated busy sibling must not override genuine article content.
+        const content = req.url === "/mixed-text" ? paragraph : image;
+        return res.end(`<article>${ad}${content}</article><div aria-busy="true">加载中…</div>`);
+      }
+      const [, marker, timing] = req.url.split("/");
+      const cls = marker === "wrapper" ? ' class="sponsored"' : "";
+      const body = timing === "static" ? paragraph :
+        `<script>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",${JSON.stringify(paragraph)}),1200)</script>`;
+      res.end(`<!doctype html><body><article${cls}>${ad}</article>${body}</body>`);
+    });
+    t.after(async () => {
+      await renderer.close();
+      for (const server of [site, service]) { server.closeAllConnections(); server.close(); }
+    });
+    const [origin, api] = await Promise.all([site, service].map(async server => {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      return "http://127.0.0.1:" + server.address().port;
+    }));
+    const check = async path => {
+      const start = performance.now();
+      const response = await fetch(api + "/render.html", {
+        method: "POST", headers: { "x-webview-interactive-token": key },
+        body: JSON.stringify({ url: origin + path, purpose: "chapter", wait_ms: 0 }),
+      });
+      const requests = hits.filter(([,url]) => url === path);
+      assert.deepEqual(requests, [["GET", path]]);
+      if (path === "/ad-only") {
+        assert.equal(response.status, 504);
+        assert.equal((await response.json()).error, "render_timeout");
+        return;
+      }
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-webview-status"), "200");
+      const html = (await response.text()).replace(/<script\b[^>]*>.*?<\/script>/gis, "");
+      const result = path === "/mixed-image" ? image : paragraph;
+      assert.ok(html.includes(ad) && html.includes(result), html);
+      t.diagnostic(JSON.stringify({edition, path, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
+    };
+    await Promise.all(["link", "wrapper"].flatMap(marker => ["static", "delayed"].map(timing => check(`/${marker}/${timing}`))));
+    await Promise.all(["/mixed-text", "/mixed-image", "/ad-only"].map(check));
+  });
+
   test(edition + ": a sponsored sibling cannot mask the main result", async t => {
     const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
     const requests = [];

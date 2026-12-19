@@ -61,9 +61,9 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     opacityProperty: true, visibilityProperty: true,
   }) && element.getClientRects().length > 0;
   let textChars = 0;
-  let content = "";
-  let links = 0;
-  let loadingText = false;
+  const signals = () => ({ content: "", links: 0, busy: false, image: false });
+  const primary = signals();
+  const fallback = signals();
   const chrome = "nav,header,footer,aside,button,select,[role=button],[role=navigation],h1,h2,h3,[role=progressbar],.ad,.ads,.spinner,.loading";
   const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
   const noMatches = /^(?:(?:没有找到|沒有找到|未找到|暂无|暫無)(?:相关|相關)?(?:书籍|書籍|作品|小说|小說|搜索结果|搜尋結果)|no(?:books?matched|results|matches))[。.!！]*$/i;
@@ -83,20 +83,19 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     }
     return false;
   };
-  // Selector lists follow document order. Prefer main landmarks even while
-  // empty, then consider all eligible articles, then the unstructured page.
+  // A main landmark owns the result even while empty. Without one, collect
+  // article and body signals separately until promotions have been filtered.
   const regions = (selector: string) => Array.from(body?.querySelectorAll(selector) ?? []).filter(el =>
     !el.closest("nav,header,footer,aside,[role=navigation],[hidden],[inert]") && !promotional(el) &&
     (visible(el) || getComputedStyle(el).display === "contents"));
-  let roots = regions("main,[role=main]");
-  if (!roots.length) roots = regions("article");
-  if (!roots.length && body) roots = [body];
-  const selected = new Set(roots);
-  const inRegion = (el: Element) => {
+  const mains = regions("main,[role=main]");
+  const selected = new Set(mains.length ? mains : regions("article"));
+  const regionOf = (el: Element) => {
+    if (promotional(el)) return;
     for (let node: Element | null = el; node; node = node.parentElement) {
-      if (selected.has(node)) return !promotional(el);
+      if (selected.has(node)) return primary;
     }
-    return false;
+    if (!mains.length) return fallback;
   };
   if (body) {
     const textNodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -114,26 +113,39 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       while (box.parentElement && getComputedStyle(box).display === "contents") box = box.parentElement;
       if (!box.checkVisibility({ opacityProperty: true })) continue;
       textChars += text.length;
-      if (!inRegion(parent)) continue;
+      const region = regionOf(parent);
+      if (!region) continue;
       const excluded = parent.closest(chrome);
       const heading = excluded?.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome);
       if (excluded && !heading) continue;
       // A visible pending result takes precedence over adjacent links and images.
       if (loading.test(text)) {
-        loadingText = true;
+        region.busy = true;
         continue;
       }
       if (promoLabel.test(text)) continue;
       if (heading && !(purpose === "search" && (parent.closest("a[href]") || noMatches.test(text)))) continue;
       if (parent.closest("a[href]")) {
-        links++;
+        region.links++;
         if (purpose === "chapter" && /^(?:上|下|前|后|後)一?[章頁页]|^(?:目录|目錄|next|prev)/i.test(text)) continue;
       }
-      content += text;
+      region.content += text;
     }
   }
   const elements = body?.querySelectorAll("img[src], picture, svg, canvas, video, audio[controls], iframe, button, input, select, textarea, [role=button]");
   const visibleElements = Array.from(elements ?? []).reduce((count, element) => count + Number(visible(element)), 0);
+  for (const img of body?.querySelectorAll("img") ?? []) {
+    if (!img.complete || !img.naturalWidth || img.closest(chrome) || !visible(img)) continue;
+    const region = regionOf(img);
+    if (region) region.image = true;
+  }
+  for (const el of document.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')) {
+    const region = regionOf(el);
+    if (region && visible(el)) region.busy = true;
+  }
+  // A sponsored child can leave a perfectly visible article with no usable
+  // content. Keep real articles (including pending ones) ahead of body siblings.
+  const result = mains.length || primary.content || primary.image || primary.busy ? primary : fallback;
   const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
   return {
     url: location.href,
@@ -143,11 +155,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     textChars,
     visibleElements,
     challenge: !!document.querySelector("form#challenge-form, #challenge-stage, [data-webview-challenge]"),
-    busy: loadingText || Array.from(document.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]'))
-      .some(el => inRegion(el) && visible(el)),
-    image: Array.from(body?.querySelectorAll("img") ?? []).some(img =>
-      inRegion(img) && !img.closest(chrome) && img.complete && img.naturalWidth > 0 && visible(img)),
-    content, links,
+    ...result,
   };
 }
 
