@@ -87,7 +87,20 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   };
   // Exclude site landmarks at both levels. Otherwise a header can supply a
   // fake main region, a home link, a logo or an unrelated loading indicator.
-  const eligible = (el: Element) => !el.closest(siteChrome + ",[hidden],[inert]") && !promotional(el);
+  const eligible = (el: Element) => {
+    if (el.closest(siteChrome + ",[hidden],[inert]") || promotional(el)) return false;
+    // A home logo or a chapter navigation link may sit outside any landmark.
+    if (purpose === "chapter") {
+      const link = el.closest("a[href]");
+      if (link instanceof HTMLAnchorElement) {
+        if (link.origin === location.origin && link.pathname === "/" && !link.search) return false;
+        if (/(?:^|\s)(?:home|up|index|contents)(?:\s|$)/i.test(link.rel)) return false;
+        // A comic page can itself be the link to the next page.
+        if (!(el instanceof HTMLImageElement) && /(?:^|\s)(?:prev|next)(?:\s|$)/i.test(link.rel)) return false;
+      }
+    }
+    return true;
+  };
   // A main landmark owns the result even while empty. Without one, collect
   // article and body signals separately until promotions have been filtered.
   const regions = (selector: string) => Array.from(body?.querySelectorAll(selector) ?? []).filter(el =>

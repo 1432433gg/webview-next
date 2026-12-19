@@ -26,12 +26,16 @@ for (const edition of ["lite","full"]) {
       const [, tag, mode] = req.url.split("/");
       const nested = '<div role="main" aria-busy="true">加载中…</div>';
       const contents = home + (mode === "missing" ? logo : mode === "busy" ? nested : "");
-      const header = tag === "banner" ? `<div role="banner">${contents}</div>` : `<header>${contents}</header>`;
+      const headers = {
+        banner: `<div role="banner">${contents}</div>`,
+        header: `<header>${contents}</header>`,
+        links: `${home}<a rel="up" href="/toc">章节列表</a><a rel="home" href="/home">${logo}</a>`,
+      };
       const chapter = '<article id="chapter"><h1>第一章</h1><nav><a href="/next">下一章</a></nav></article>';
       const timer = `<script>setTimeout(()=>document.querySelector("article").insertAdjacentHTML("beforeend",${JSON.stringify(paragraph)}),2600)</script>`;
       res.setHeader("Content-Type", "text/html;charset=utf-8");
       const body = mode === "busy" ? paragraph : chapter + (mode === "delayed" ? timer : "");
-      res.end("<!doctype html><body>" + header + body + "</body>");
+      res.end("<!doctype html><body>" + headers[tag] + body + "</body>");
     });
     t.after(async () => {
       await renderer.close();
@@ -66,7 +70,8 @@ for (const edition of ["lite","full"]) {
       t.diagnostic(JSON.stringify({edition, tag, mode, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
     };
     for (const mode of ["delayed", "busy", "missing"]) {
-      await Promise.all(["header", "banner"].map(tag => check(tag, mode)));
+      const tags = mode === "busy" ? ["header", "banner"] : ["header", "banner", "links"];
+      await Promise.all(tags.map(tag => check(tag, mode)));
     }
   });
 
@@ -139,7 +144,7 @@ for (const edition of ["lite","full"]) {
       const [, wrapper, purpose] = req.url.split("/");
       if (wrapper === "landmark") {
         return res.end(`<article aria-busy="true">加载中…</article><main hidden>Old</main>
-          <div role="main"><a href="/next"><img width="48" height="28"
+          <div role="main"><a href="/next" rel="next"><img width="48" height="28"
           src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E"></a></div>`);
       }
       if (wrapper === "articles") {
@@ -169,7 +174,7 @@ for (const edition of ["lite","full"]) {
       assert.equal(page.status, 200);
       assert.deepEqual(requests.filter(([,url]) => url === path), [[method, path]]);
       const html = page.html.replace(/<script\b[^>]*>.*?<\/script>/gis, "");
-      if (wrapper === "landmark") return assert.match(html, /<div role="main"><a href="\/next"><img/);
+      if (wrapper === "landmark") return assert.match(html, /<div role="main"><a href="\/next" rel="next"><img/);
       if (wrapper === "articles") return assert.ok(html.includes(article));
       if (wrapper === "body") return assert.ok(html.includes(paragraph));
       const result = html.match(/<main id="result">(.*?)<\/main>/s)?.[1];
