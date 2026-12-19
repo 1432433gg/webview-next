@@ -12,6 +12,64 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
+  test(edition + ": site headers cannot complete or block a chapter", async t => {
+    const renderer = new Renderer(15000, 4, undefined, undefined, undefined, edition);
+    const key = randomBytes(32).toString("hex");
+    const service = createRenderServer(renderer, 15000, key);
+    const hits = [];
+    const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
+    const home = '<a href="/">示例书城</a>';
+    const logo = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
+    const site = createServer((req, res) => {
+      if (req.url === "/favicon.ico") return res.writeHead(404).end();
+      hits.push([req.method, req.url]);
+      const [, tag, mode] = req.url.split("/");
+      const nested = '<div role="main" aria-busy="true">加载中…</div>';
+      const contents = home + (mode === "missing" ? logo : mode === "busy" ? nested : "");
+      const header = tag === "banner" ? `<div role="banner">${contents}</div>` : `<header>${contents}</header>`;
+      const chapter = '<article id="chapter"><h1>第一章</h1><nav><a href="/next">下一章</a></nav></article>';
+      const timer = `<script>setTimeout(()=>document.querySelector("article").insertAdjacentHTML("beforeend",${JSON.stringify(paragraph)}),2600)</script>`;
+      res.setHeader("Content-Type", "text/html;charset=utf-8");
+      const body = mode === "busy" ? paragraph : chapter + (mode === "delayed" ? timer : "");
+      res.end("<!doctype html><body>" + header + body + "</body>");
+    });
+    t.after(async () => {
+      await renderer.close();
+      for (const server of [site, service]) { server.closeAllConnections(); server.close(); }
+    });
+    const [origin, api] = await Promise.all([site, service].map(async server => {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      return "http://127.0.0.1:" + server.address().port;
+    }));
+    const check = async (tag, mode) => {
+      const path = "/" + tag + "/" + mode;
+      const start = performance.now();
+      const response = await fetch(api + "/render.html", {
+        method: "POST", headers: { "x-webview-interactive-token": key },
+        body: JSON.stringify({ url: origin + path, purpose: "chapter", wait_ms: 0 }),
+      });
+      const requests = hits.filter(([,url]) => url === path);
+      assert.deepEqual(requests, [["GET", path]]);
+      const html = (await response.text()).replace(/<script\b[^>]*>.*?<\/script>/gis, "");
+      let result;
+      if (mode === "missing") {
+        assert.equal(response.status, 504);
+        result = JSON.parse(html).error;
+        assert.equal(result, "render_timeout");
+      } else {
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("x-webview-status"), "200");
+        result = mode === "busy" ? html : html.match(/<article id="chapter">.*?<\/article>/s)?.[0];
+        assert.ok(html.includes(home) && result?.includes(paragraph), html);
+      }
+      t.diagnostic(JSON.stringify({edition, tag, mode, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
+    };
+    for (const mode of ["delayed", "busy", "missing"]) {
+      await Promise.all(["header", "banner"].map(tag => check(tag, mode)));
+    }
+  });
+
   test(edition + ": chapter text beside promotion-only articles survives both marker placements", async t => {
     const renderer = new Renderer(12000, 4, undefined, undefined, undefined, edition);
     const key = randomBytes(32).toString("hex");

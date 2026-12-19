@@ -64,7 +64,9 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   const signals = () => ({ content: "", links: 0, busy: false, image: false });
   const primary = signals();
   const fallback = signals();
-  const chrome = "nav,header,footer,aside,button,select,[role=button],[role=navigation],h1,h2,h3,[role=progressbar],.ad,.ads,.spinner,.loading";
+  const siteChrome = "header,nav,footer,aside,[role~=banner i],[role~=navigation i],[role~=contentinfo i],[role~=complementary i]";
+  const headings = "h1,h2,h3,h4,h5,h6,[role~=heading i]";
+  const controls = "button,select,[role~=button i],[role~=progressbar i],.spinner,.loading";
   const loading = /^(?:加载中|正在加载|載入中|正在載入|请稍候|請稍候|loading|pleasewait)[.…!！]*$/i;
   const noMatches = /^(?:(?:没有找到|沒有找到|未找到|暂无|暫無)(?:相关|相關)?(?:书籍|書籍|作品|小说|小說|搜索结果|搜尋結果)|no(?:books?matched|results|matches))[。.!！]*$/i;
   // Keep promotions in the returned DOM, but never count their text, links
@@ -83,15 +85,17 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     }
     return false;
   };
+  // Exclude site landmarks at both levels. Otherwise a header can supply a
+  // fake main region, a home link, a logo or an unrelated loading indicator.
+  const eligible = (el: Element) => !el.closest(siteChrome + ",[hidden],[inert]") && !promotional(el);
   // A main landmark owns the result even while empty. Without one, collect
   // article and body signals separately until promotions have been filtered.
   const regions = (selector: string) => Array.from(body?.querySelectorAll(selector) ?? []).filter(el =>
-    !el.closest("nav,header,footer,aside,[role=navigation],[hidden],[inert]") && !promotional(el) &&
-    (visible(el) || getComputedStyle(el).display === "contents"));
-  const mains = regions("main,[role=main]");
+    eligible(el) && (visible(el) || getComputedStyle(el).display === "contents"));
+  const mains = regions("main,[role~=main i]");
   const selected = new Set(mains.length ? mains : regions("article"));
   const regionOf = (el: Element) => {
-    if (promotional(el)) return;
+    if (!eligible(el)) return;
     for (let node: Element | null = el; node; node = node.parentElement) {
       if (selected.has(node)) return primary;
     }
@@ -115,9 +119,8 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       textChars += text.length;
       const region = regionOf(parent);
       if (!region) continue;
-      const excluded = parent.closest(chrome);
-      const heading = excluded?.matches("h1,h2,h3") && !excluded.parentElement?.closest(chrome);
-      if (excluded && !heading) continue;
+      if (parent.closest(controls)) continue;
+      const heading = parent.closest(headings);
       // A visible pending result takes precedence over adjacent links and images.
       if (loading.test(text)) {
         region.busy = true;
@@ -135,11 +138,11 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   const elements = body?.querySelectorAll("img[src], picture, svg, canvas, video, audio[controls], iframe, button, input, select, textarea, [role=button]");
   const visibleElements = Array.from(elements ?? []).reduce((count, element) => count + Number(visible(element)), 0);
   for (const img of body?.querySelectorAll("img") ?? []) {
-    if (!img.complete || !img.naturalWidth || img.closest(chrome) || !visible(img)) continue;
+    if (!img.complete || !img.naturalWidth || img.closest(controls + "," + headings) || !visible(img)) continue;
     const region = regionOf(img);
     if (region) region.image = true;
   }
-  for (const el of document.querySelectorAll('[aria-busy=true],.spinner,.loading,[role=progressbar]')) {
+  for (const el of document.querySelectorAll('[aria-busy=true],.spinner,.loading,[role~=progressbar i]')) {
     const region = regionOf(el);
     if (region && visible(el)) region.busy = true;
   }
