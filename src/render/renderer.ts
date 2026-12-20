@@ -88,22 +88,30 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
   // Classify the entire link once per snapshot. A label on one descendant
   // also describes its siblings, including a decoded arrow with empty alt.
   const navigation = new Map<Element, boolean>();
+  // Match a command at the start of a label. Short direction/unit pairs
+  // can also span two unrelated words in a comic description.
+  const chapterCommand = (value: string | null | undefined) => {
+    const text = value?.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/^[\s\p{P}\p{S}]+/u, "");
+    if (!text) return false;
+    // Permit split labels, action verbs and a delimited or numbered title.
+    const chinese = text.replace(/^(?:点击|點擊)\s*/, "")
+      .replace(/^(?:阅读|閱讀|跳[转轉]到?|前往|翻到|[转轉]到|[进進]入|查看|返回)\s*/, "");
+    const command = /^(?:[上下前后後]\s*(?:一\s*)?[章節节話话回頁页]|目\s*[录錄]|章\s*[節节]\s*列\s*表)/.exec(chinese);
+    if (command) {
+      const suffix = chinese.slice(command[0].length);
+      return !suffix || /^(?:[\s\p{P}\p{S}]|第[0-9０-９一二三四五六七八九十百千零〇])/u.test(suffix);
+    }
+    const english = text.replace(/^(?:click\s+to\s+)?(?:go\s+to|jump\s+to|read|open|view)\s+(?:the\s+)?/i, "");
+    return /^(?:next|prev(?:ious)?)\s*(?:chapter|page)(?=$|[\s\p{P}\p{S}]|\d)/iu.test(english) ||
+      /^(?:next|prev(?:ious)?)(?:[\s\p{P}\p{S}]*$|\s*[:：])/iu.test(english);
+  };
   const chapterControl = (link: Element) => {
     const cached = navigation.get(link);
     if (cached !== undefined) return cached;
-    const label = (value: string | null | undefined) => {
-      const text = value?.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/^[\s\p{P}\p{S}]+/u, "");
-      if (!text) return false;
-      // Navigation names can include an action ("Go to next chapter",
-      // "阅读下一章") or a chapter title after the direction.
-      return /^(?:next|prev(?:ious)?)\b/i.test(text) ||
-        /\b(?:next|prev(?:ious)?)\s*(?:chapter|page)\b/i.test(text) ||
-        /(?:上|下|前|后|後)一?[章節节話话回頁页]|^(?:返回)?(?:目录|目錄|章[節节]列表)/.test(text.replace(/\s/g, ""));
-    };
-    const labeled = (el: Element) => label(el.getAttribute("aria-label")) ||
-      label(el.getAttribute("alt")) || label(el.getAttribute("title")) ||
-      label(el.getAttribute("aria-labelledby")?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" "));
-    const result = labeled(link) || label(link instanceof HTMLElement ? link.innerText : link.textContent) ||
+    const labeled = (el: Element) => chapterCommand(el.getAttribute("aria-label")) ||
+      chapterCommand(el.getAttribute("alt")) || chapterCommand(el.getAttribute("title")) ||
+      chapterCommand(el.getAttribute("aria-labelledby")?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" "));
+    const result = labeled(link) || chapterCommand(link instanceof HTMLElement ? link.innerText : link.textContent) ||
       Array.from(link.querySelectorAll("img,[aria-label],[aria-labelledby],[title]")).some(labeled);
     navigation.set(link, result);
     return result;

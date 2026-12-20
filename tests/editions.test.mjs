@@ -33,7 +33,20 @@ for (const edition of ["lite","full"]) {
       "/alt": `<a href="/prev">${image("上一章")}</a>`,
       "/action": `<a href="/next" aria-label="Go to next chapter">${image("")}</a>`,
       "/title": `<a href="/next" title="阅读下一章">${image("")}</a>`,
+      "/titled": `<a href="/next" title="前往下一章：雨后归来">${image("")}</a>`,
+      "/named": `<span id="name" hidden="">上一章 第三章</span><a href="/prev" aria-labelledby="name">${image("")}</a>`,
       "/comic": `<a href="/next" rel="next">${image("第 1 頁")}</a>`,
+    };
+    const comic = alt => `<a rel="next" href="/p2">${image(alt)}</a>`;
+    const pages = {
+      "/page": comic("第1页"),
+      "/rain": comic("第1页：雨中回家的孩子"),
+      "/after": comic("第1页：雨后回家的孩子"),
+      "/school": comic("放学后回家的路"),
+      "/caption": `<a rel="next" href="/p2">山下回荡着歌声${image("")}</a>`,
+      "/description": `<a rel="next" href="/p2" title="The next chapter of their lives">${image("")}</a>`,
+      "/accessible": `<a rel="next" href="/p2" aria-label="雨后回家的孩子">${image("")}</a>`,
+      "/reference": `<span id="desc" hidden="">第1页：雨后回家的孩子</span><a rel="next" href="/p2" aria-labelledby="desc">${image("")}</a>`,
     };
     const logo = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
     const site = createServer((req, res) => {
@@ -50,6 +63,7 @@ for (const edition of ["lite","full"]) {
       const chapter = '<article id="chapter"><h1>第一章</h1><nav><a href="/next">下一章</a></nav></article>';
       const timer = `<script>setTimeout(()=>document.querySelector("article").insertAdjacentHTML("beforeend",${JSON.stringify(paragraph)}),2600)</script>`;
       res.setHeader("Content-Type", "text/html;charset=utf-8");
+      if (Object.hasOwn(pages, req.url)) return res.end(`<!doctype html><main>${pages[req.url]}</main>`);
       if (Object.hasOwn(links, req.url)) {
         const delayed = req.url !== "/only" && req.url !== "/comic";
         return res.end(`<!doctype html><body><article id="chapter"><h1>第一章</h1>${links[req.url]}</article>${delayed ? timer : ""}</body>`);
@@ -83,9 +97,14 @@ for (const edition of ["lite","full"]) {
       } else {
         assert.equal(response.status, 200);
         assert.equal(response.headers.get("x-webview-status"), "200");
-        result = mode === "busy" ? html : html.match(/<article id="chapter">.*?<\/article>/s)?.[0];
-        assert.ok(html.includes(links[path] ?? home), html);
-        if (mode !== "comic") assert.ok(result?.includes(paragraph), html);
+        if (mode === "page") {
+          result = html.match(/<main>(.*?)<\/main>/s)?.[1];
+          assert.equal(result, pages[path]);
+        } else {
+          result = mode === "busy" ? html : html.match(/<article id="chapter">.*?<\/article>/s)?.[0];
+          assert.ok(html.includes(links[path] ?? home), html);
+          if (mode !== "comic") assert.ok(result?.includes(paragraph), html);
+        }
       }
       t.diagnostic(JSON.stringify({edition, path, mode, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
     };
@@ -95,7 +114,9 @@ for (const edition of ["lite","full"]) {
     }
     await Promise.all(["/icon", "/text", "/nav", "/only"].map(path => check(path, path === "/only" ? "missing" : "delayed")));
     await Promise.all(["/split", "/aria", "/alt", "/comic"].map(path => check(path, path === "/comic" ? "comic" : "delayed")));
-    await Promise.all(["/action", "/title"].map(path => check(path, "delayed")));
+    await Promise.all(["/action", "/title", "/titled", "/named"].map(path => check(path, "delayed")));
+    const paths = Object.keys(pages);
+    while (paths.length) await Promise.all(paths.splice(0, 4).map(path => check(path, "page")));
   });
 
   test(edition + ": chapter text beside promotion-only articles survives both marker placements", async t => {
