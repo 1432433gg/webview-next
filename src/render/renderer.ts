@@ -85,13 +85,33 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     }
     return false;
   };
+  // Classify the entire link once per snapshot. A label on one descendant
+  // also describes its siblings, including a decoded arrow with empty alt.
+  const navigation = new Map<Element, boolean>();
+  const chapterControl = (link: Element) => {
+    const cached = navigation.get(link);
+    if (cached !== undefined) return cached;
+    const label = (value: string | null | undefined) => {
+      const text = value?.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/^[\s\p{P}\p{S}]+/u, "");
+      return !!text && (/^(?:next|prev(?:ious)?)(?:\b|chapter|page)/i.test(text) ||
+        /^(?:(?:上|下|前|后|後)一?[章節节話话回頁页]|目录|目錄|章[節节]列表)/.test(text.replace(/\s/g, "")));
+    };
+    const labeled = (el: Element) => label(el.getAttribute("aria-label")) ||
+      label(el.getAttribute("alt")) || label(el.getAttribute("title")) ||
+      label(el.getAttribute("aria-labelledby")?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" "));
+    const result = labeled(link) || label(link instanceof HTMLElement ? link.innerText : link.textContent) ||
+      Array.from(link.querySelectorAll("img,[aria-label],[aria-labelledby],[title]")).some(labeled);
+    navigation.set(link, result);
+    return result;
+  };
   // Exclude site landmarks at both levels. Otherwise a header can supply a
   // fake main region, a home link, a logo or an unrelated loading indicator.
   const eligible = (el: Element) => {
     if (el.closest(siteChrome + ",[hidden],[inert]") || promotional(el)) return false;
     // A home logo or a chapter navigation link may sit outside any landmark.
     if (purpose === "chapter") {
-      const link = el.closest("a[href]");
+      const link = el.closest("a,[role~=link i]");
+      if (link && chapterControl(link)) return false;
       if (link instanceof HTMLAnchorElement) {
         if (link.origin === location.origin && link.pathname === "/" && !link.search) return false;
         if (/(?:^|\s)(?:home|up|index|contents)(?:\s|$)/i.test(link.rel)) return false;
@@ -141,10 +161,7 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
       }
       if (promoLabel.test(text)) continue;
       if (heading && !(purpose === "search" && (parent.closest("a[href]") || noMatches.test(text)))) continue;
-      if (parent.closest("a[href]")) {
-        region.links++;
-        if (purpose === "chapter" && /^(?:上|下|前|后|後)一?[章頁页]|^(?:目录|目錄|next|prev)/i.test(text)) continue;
-      }
+      if (parent.closest("a[href]")) region.links++;
       region.content += text;
     }
   }

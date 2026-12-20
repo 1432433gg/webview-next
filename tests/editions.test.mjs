@@ -12,13 +12,27 @@ import { chineseSite } from "./fixtures/chinese.mjs";
 import { fixture } from "./fixtures/site.mjs";
 
 for (const edition of ["lite","full"]) {
-  test(edition + ": site headers cannot complete or block a chapter", async t => {
+  test(edition + ": site headers and chapter controls cannot complete or block a chapter", async t => {
     const renderer = new Renderer(15000, 4, undefined, undefined, undefined, edition);
     const key = randomBytes(32).toString("hex");
     const service = createRenderServer(renderer, 15000, key);
     const hits = [];
     const paragraph = '<p>春日山谷，微風輕拂樹梢。</p>';
     const home = '<a href="/">示例书城</a>';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><path d="M6 3L14 10L6 17" stroke="black" fill="none"/></svg>';
+    const image = alt => `<img width="20" height="20" alt="${alt}" src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
+    const next = '<a href="/next" rel="next" aria-label="下一章">下一章';
+    const icon = next + image("下一章") + "</a>";
+    const links = {
+      "/icon": icon,
+      "/only": icon,
+      "/text": next + "</a>",
+      "/nav": `<nav>${icon}</nav>`,
+      "/split": `<a href="/next"><span>下</span>一章${image("")}</a>`,
+      "/aria": `<a href="/prev" aria-label="Previous chapter">${image("")}</a>`,
+      "/alt": `<a href="/prev">${image("上一章")}</a>`,
+      "/comic": `<a href="/next" rel="next">${image("第 1 頁")}</a>`,
+    };
     const logo = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
     const site = createServer((req, res) => {
       if (req.url === "/favicon.ico") return res.writeHead(404).end();
@@ -34,6 +48,10 @@ for (const edition of ["lite","full"]) {
       const chapter = '<article id="chapter"><h1>第一章</h1><nav><a href="/next">下一章</a></nav></article>';
       const timer = `<script>setTimeout(()=>document.querySelector("article").insertAdjacentHTML("beforeend",${JSON.stringify(paragraph)}),2600)</script>`;
       res.setHeader("Content-Type", "text/html;charset=utf-8");
+      if (Object.hasOwn(links, req.url)) {
+        const delayed = req.url !== "/only" && req.url !== "/comic";
+        return res.end(`<!doctype html><body><article id="chapter"><h1>第一章</h1>${links[req.url]}</article>${delayed ? timer : ""}</body>`);
+      }
       const body = mode === "busy" ? paragraph : chapter + (mode === "delayed" ? timer : "");
       res.end("<!doctype html><body>" + headers[tag] + body + "</body>");
     });
@@ -46,8 +64,7 @@ for (const edition of ["lite","full"]) {
       await once(server, "listening");
       return "http://127.0.0.1:" + server.address().port;
     }));
-    const check = async (tag, mode) => {
-      const path = "/" + tag + "/" + mode;
+    const check = async (path, mode) => {
       const start = performance.now();
       const response = await fetch(api + "/render.html", {
         method: "POST", headers: { "x-webview-interactive-token": key },
@@ -65,14 +82,17 @@ for (const edition of ["lite","full"]) {
         assert.equal(response.status, 200);
         assert.equal(response.headers.get("x-webview-status"), "200");
         result = mode === "busy" ? html : html.match(/<article id="chapter">.*?<\/article>/s)?.[0];
-        assert.ok(html.includes(home) && result?.includes(paragraph), html);
+        assert.ok(html.includes(links[path] ?? home), html);
+        if (mode !== "comic") assert.ok(result?.includes(paragraph), html);
       }
-      t.diagnostic(JSON.stringify({edition, tag, mode, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
+      t.diagnostic(JSON.stringify({edition, path, mode, requests, wait:0, ms:Math.round(performance.now()-start), status:response.status, result}));
     };
     for (const mode of ["delayed", "busy", "missing"]) {
       const tags = mode === "busy" ? ["header", "banner"] : ["header", "banner", "links"];
-      await Promise.all(tags.map(tag => check(tag, mode)));
+      await Promise.all(tags.map(tag => check("/" + tag + "/" + mode, mode)));
     }
+    await Promise.all(["/icon", "/text", "/nav", "/only"].map(path => check(path, path === "/only" ? "missing" : "delayed")));
+    await Promise.all(["/split", "/aria", "/alt", "/comic"].map(path => check(path, path === "/comic" ? "comic" : "delayed")));
   });
 
   test(edition + ": chapter text beside promotion-only articles survives both marker placements", async t => {
