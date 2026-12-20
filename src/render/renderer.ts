@@ -93,8 +93,12 @@ function captureDocument(purpose: RenderRequest["purpose"]) {
     if (cached !== undefined) return cached;
     const label = (value: string | null | undefined) => {
       const text = value?.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/^[\s\p{P}\p{S}]+/u, "");
-      return !!text && (/^(?:next|prev(?:ious)?)(?:\b|chapter|page)/i.test(text) ||
-        /^(?:(?:上|下|前|后|後)一?[章節节話话回頁页]|目录|目錄|章[節节]列表)/.test(text.replace(/\s/g, "")));
+      if (!text) return false;
+      // Navigation names can include an action ("Go to next chapter",
+      // "阅读下一章") or a chapter title after the direction.
+      return /^(?:next|prev(?:ious)?)\b/i.test(text) ||
+        /\b(?:next|prev(?:ious)?)\s*(?:chapter|page)\b/i.test(text) ||
+        /(?:上|下|前|后|後)一?[章節节話话回頁页]|^(?:返回)?(?:目录|目錄|章[節节]列表)/.test(text.replace(/\s/g, ""));
     };
     const labeled = (el: Element) => label(el.getAttribute("aria-label")) ||
       label(el.getAttribute("alt")) || label(el.getAttribute("title")) ||

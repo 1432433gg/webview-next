@@ -31,6 +31,8 @@ for (const edition of ["lite","full"]) {
       "/split": `<a href="/next"><span>下</span>一章${image("")}</a>`,
       "/aria": `<a href="/prev" aria-label="Previous chapter">${image("")}</a>`,
       "/alt": `<a href="/prev">${image("上一章")}</a>`,
+      "/action": `<a href="/next" aria-label="Go to next chapter">${image("")}</a>`,
+      "/title": `<a href="/next" title="阅读下一章">${image("")}</a>`,
       "/comic": `<a href="/next" rel="next">${image("第 1 頁")}</a>`,
     };
     const logo = '<img width="48" height="28" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">';
@@ -93,6 +95,7 @@ for (const edition of ["lite","full"]) {
     }
     await Promise.all(["/icon", "/text", "/nav", "/only"].map(path => check(path, path === "/only" ? "missing" : "delayed")));
     await Promise.all(["/split", "/aria", "/alt", "/comic"].map(path => check(path, path === "/comic" ? "comic" : "delayed")));
+    await Promise.all(["/action", "/title"].map(path => check(path, "delayed")));
   });
 
   test(edition + ": chapter text beside promotion-only articles survives both marker placements", async t => {
