@@ -4,6 +4,8 @@ GET /health is a process check. All other operations are POST and require X-WebV
 
 POST /render.html takes UTF-8 JSON (1 MiB maximum) with an absolute HTTP(S) url, optional headers, http_method (GET or POST), body for POST, js_source, wait_ms and purpose (search, detail, catalog, chapter or page). Explicit headers apply to the original origin. The script runs once on the page, followed by the requested delay. A bounded stability check ignores controls and loading elements. Reader must still check the source rules.
 
+Both editions advertise `single_submission: true` in /capabilities. For a POST that must only be submitted once, require this capability before dispatch and set the boolean `single_submission` in the render or verification request. The renderer returns HTTP 502 with `form_resubmission_blocked` before a 307 or 308 can repeat the POST. A 301, 302 or 303 switches to a bodyless GET. Subsequent GET redirects and unmarked requests retain their ordinary behavior.
+
 HTTP 200 carries HTML, URL-encoded X-WebView-Final-URL and X-WebView-Status with the target status. X-WebView-Result verification_required means the page must not be used. Service errors include invalid input (400), empty_document (502), renderer_busy (503) and render_timeout (504).
 
 POST /verification/render uses the same body and opaque 64-character lowercase hex X-WebView-User, X-WebView-Source and X-WebView-Revision headers. POST /verification/status reports active state and POST /verification/invalidate discards the matching revision. State is memory-only, bound to exact origin and scope, capped at eight contexts and expires after 15 minutes or restart. No site acceptance duration is guaranteed.

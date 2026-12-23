@@ -20,6 +20,7 @@ export interface RenderRequest {
   headers: Record<string, string>;
   method: "GET" | "POST";
   body?: string;
+  singleSubmission: boolean;
   script?: string;
   wait: number;
   purpose?: "search" | "chapter" | "catalog" | "detail" | "page";
@@ -78,6 +79,10 @@ export async function readRenderRequest(req: IncomingMessage, timeout: number): 
   const data = await readJson(req);
   const url = httpUrl(data.url);
   const method = data.http_method ?? "GET";
+  const singleSubmission = data.single_submission;
+  if (singleSubmission !== undefined && (typeof singleSubmission !== "boolean" || method !== "POST")) {
+    throw new RenderError(400, "invalid_request");
+  }
   const body = data.body ?? undefined;
   const script = data.js_source ?? undefined;
   const wait = data.wait_ms ?? 0;
@@ -111,5 +116,5 @@ export async function readRenderRequest(req: IncomingMessage, timeout: number): 
       }
     }
   }
-  return { url, headers, method, body, script, wait, purpose };
+  return { url, headers, method, body, singleSubmission: singleSubmission === true, script, wait, purpose };
 }

@@ -354,7 +354,7 @@ for (const edition of ["lite","full"]) {
     for (const path of ["/capabilities","/render.html","/verification/start","/verification/render","/verification/"+"0".repeat(36)+"/frame"]) {
       for (const token of ["","0".repeat(64)]) assert.equal((await request(path,{},token)).status,404);
     }
-    assert.deepEqual(await (await request("/capabilities")).json(),{version:2,edition,timeout_ms:10000});
+    assert.deepEqual(await (await request("/capabilities")).json(),{version:2,edition,timeout_ms:10000,single_submission:true});
     assert.equal(browsers.length,0);
     const pair = ["search","chapter"].map(purpose => request("/render.html",{url:base+"/"+purpose,purpose}));
     await wait(120);

@@ -68,7 +68,7 @@ export function createRenderServer(renderer: Renderer, timeout: number, verifica
         throw new RenderError(404, "not_found");
       }
       if (capabilities) {
-        json(res, 200, { version: 2, edition: renderer.edition, timeout_ms: timeout });
+        json(res, 200, { version: 2, edition: renderer.edition, timeout_ms: timeout, single_submission: true });
         return;
       }
       if (invalidate) {

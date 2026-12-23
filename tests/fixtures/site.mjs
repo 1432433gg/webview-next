@@ -96,6 +96,10 @@ export function fixture(redirectOrigin = () => undefined) {
       res.writeHead(302, { location: "/nested/page?redirected=yes" }).end();
       return;
     }
+    if (pathname === "/single-submit") {
+      res.writeHead(Number(searchParams.get("code")), { location: "/post" }).end();
+      return;
+    }
     if (pathname === "/redirect-post") {
       res.writeHead(307, { location: "/post" }).end();
       return;

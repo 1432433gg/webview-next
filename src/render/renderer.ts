@@ -45,6 +45,9 @@ async function navigateResponse(
       delete originHeaders["content-type"];
       method = "GET";
       body = undefined;
+    } else if (method === "POST" && input.singleSubmission) {
+      // A method-preserving redirect would send the same form again, even at a new URL.
+      throw new RenderError(502, "form_resubmission_blocked");
     }
     try {
       url = httpUrl(location, url);

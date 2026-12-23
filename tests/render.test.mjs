@@ -178,6 +178,28 @@ test("renders POST, request headers, page JavaScript and an explicit script", as
   assert.equal(browser.contexts().length, 0);
 });
 
+test("single submission blocks POST replay but follows redirects converted to GET", async () => {
+  const options = {
+    http_method: "POST", single_submission: true, body: "q=%C8%FD",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  };
+  assert.equal((await render("/single-submit", { ...options, single_submission: "true" })).status, 400);
+  for (const code of [307, 308, 303, 302, 301]) {
+    const start = hits.length;
+    const response = await render("/single-submit?code=" + code, options);
+    const requests = hits.slice(start).filter(hit => ["/single-submit", "/post"].includes(hit.path));
+    const expected = [["/single-submit", "POST", options.body, options.headers["Content-Type"]]];
+    if (code === 307 || code === 308) {
+      assert.equal(response.status, 502);
+      assert.deepEqual(await response.json(), { error: "form_resubmission_blocked" });
+    } else {
+      assert.equal(response.status, 200);
+      expected.push(["/post", "GET", "", ""]);
+    }
+    assert.deepEqual(requests.map(r => [r.path, r.method, r.body, r.contentType]), expected);
+  }
+});
+
 test("keeps the redirect URL and resolves relative resources there", async () => {
   const response = await render("/redirect", { wait_ms: 200 });
   assert.equal(response.status, 200);
