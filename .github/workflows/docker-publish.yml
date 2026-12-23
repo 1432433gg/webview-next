@@ -1,145 +1,136 @@
-name: Publish WebView image
-
+name: Publish WebView versioned images
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['v2.0.0']
   workflow_dispatch:
+    inputs:
+      edition:
+        description: 'Only a missing edition on the approved version tag'
+        required: true
+        type: choice
+        options: [lite, full]
 
 permissions:
   contents: read
-  packages: write
-
-concurrency: webview-next-docker-publish
-
+concurrency:
+  group: webview-next-docker-publish
+  cancel-in-progress: false
 env:
-  IMAGE_NAME: ghcr.io/1432433gg/webview-next
+  APPROVED: ${{ vars.APPROVED_RELEASE_SHA }}
+  NOTES: ${{ vars.APPROVED_NOTES_SHA256 }}
+  IMAGE: ghcr.io/1432433gg/webview-next
+  VERSION: '2.0.0'
 
 jobs:
-  version:
-    runs-on: ubuntu-latest
+  preflight:
+    runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      editions: ${{ steps.select.outputs.editions }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check release ref and package version
-        id: version
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          ONLY: ${{ inputs.edition }}
         run: |
           set -euo pipefail
-          [[ $GITHUB_REF =~ ^refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]
-          version=${BASH_REMATCH[1]}
-          test "$(jq -r .version package.json)" = "$version"
-          test "$(jq -r .version package-lock.json)" = "$version"
-          test "$(jq -r '.packages[""].version' package-lock.json)" = "$version"
-          grep -Fq "org.opencontainers.image.version=\"$version\"" Dockerfile
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-
-  check:
-    needs: version
-    uses: ./.github/workflows/check.yml
+          editions='["lite","full"]'
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            jq -e --arg e "$ONLY" 'index($e) != null' <<< "$editions"
+            editions=$(jq -cn --arg e "$ONLY" '[$e]')
+          fi
+          for e in $(jq -r '.[]' <<< "$editions"); do
+            python3 -B scripts/release.py "$VERSION" "$APPROVED" "$NOTES" --gate "$e"
+          done
+          echo "editions=$editions" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: [version, check]
-    name: Build ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        edition: ${{ fromJSON(needs.preflight.outputs.editions) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    env:
+      EDITION: ${{ matrix.edition }}
+      ARCH: ${{ matrix.arch }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: crazy-max/ghaction-github-runtime@v3
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: 1.3.0
+      - run: bash scripts/build-oci.sh "$EDITION" "$ARCH" "$APPROVED" "$RUNNER_TEMP/native"
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          flavor: latest=false
-          labels: org.opencontainers.image.version=${{ needs.version.outputs.version }}
-
-      - name: Build and push digest
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
-
-      - name: Export digest
-        run: |
-          mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: digests-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  manifest:
-    name: Create multi-arch manifest
-    runs-on: ubuntu-latest
-    needs: [version, build]
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v4
-        with:
-          path: /tmp/digests
-          pattern: digests-*
-          merge-multiple: true
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+      - name: Stage the verified child by digest only
         run: |
           set -euo pipefail
-          if result=$(docker buildx imagetools inspect "$IMAGE_NAME:$VERSION" 2>&1); then
-            echo "WebView $VERSION is already published; compare the existing digest before resuming." >&2
-            exit 1
-          fi
-          if ! grep -Eqi 'not found|manifest unknown' <<< "$result"; then
-            echo "$result" >&2
-            exit 1
-          fi
-          sources=()
-          for digest in *; do
-            [[ $digest =~ ^[a-f0-9]{64}$ ]]
-            sources+=("$IMAGE_NAME@sha256:$digest")
+          python3 -B scripts/release.py "$VERSION" "$APPROVED" "$NOTES" --gate "$EDITION"
+          digest=$(cat "$RUNNER_TEMP/native/digest")
+          oras cp --from-oci-layout "$RUNNER_TEMP/native/layout@$digest" "$IMAGE"
+          test "$(oras resolve "$IMAGE@$digest")" = "$digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: child-${{ matrix.edition }}-${{ matrix.arch }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/native/inputs/${{ matrix.arch }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  manifest:
+    needs: [preflight, build]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    strategy:
+      max-parallel: 1
+      matrix:
+        edition: ${{ fromJSON(needs.preflight.outputs.editions) }}
+    env:
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: child-${{ matrix.edition }}-amd64-${{ github.run_id }}
+          path: ${{ runner.temp }}/children
+      - uses: actions/download-artifact@v4
+        with:
+          name: child-${{ matrix.edition }}-arm64-${{ github.run_id }}
+          path: ${{ runner.temp }}/children
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: 1.3.0
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the exact two-child index once
+        run: |
+          set -euo pipefail
+          python3 -B scripts/oci.py "$EDITION" "$APPROVED" "$RUNNER_TEMP/children"
+          index="$RUNNER_TEMP/children.index.json"
+          for digest in $(jq -r '.manifests[].digest' "$index"); do
+            test "$(oras resolve "$IMAGE@$digest")" = "$digest"
           done
-          [[ ${#sources[@]} -eq 2 ]]
-          docker buildx imagetools create -t "$IMAGE_NAME:$VERSION" "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE_NAME:$VERSION"
+          target="$VERSION-$EDITION"
+          test "$target" = "$(PYTHONPATH=scripts python3 -B -c 'import release,os; print(release.tag(os.environ["EDITION"]))')"
+          python3 -B scripts/release.py "$VERSION" "$APPROVED" "$NOTES" --gate "$EDITION"
+          oras manifest push --media-type application/vnd.oci.image.index.v1+json "$IMAGE:$target" "$index"
+          test "$(oras resolve "$IMAGE:$target")" = "$(sha256sum "$index" | awk '{print "sha256:" $1}')"
+          docker buildx imagetools inspect "$IMAGE:$target"

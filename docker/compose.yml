@@ -3,6 +3,7 @@ services:
     build:
       context: ..
       args:
+        REVISION: ${REVISION:-local}
         EDITION: ${WEBVIEW_EDITION:-lite}
     image: webview-next:2.0.0-${WEBVIEW_EDITION:-lite}
     environment:

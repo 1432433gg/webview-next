@@ -8,6 +8,8 @@ const api = "http://127.0.0.1:8050";
 const caps = await (await fetch(api+"/capabilities", {method:"POST", headers})).json();
 console.log(caps);
 assert.equal(caps.edition, edition);
+assert.equal(caps.single_submission, true);
+assert.equal((await fetch(api+"/capabilities",{method:"POST"})).status, 404);
 const {readdirSync} = await import("node:fs");
 const inventory = readdirSync("/opt/playwright");
 assert.equal(inventory.some(x=>x.startsWith("chromium-")),edition==="full");
@@ -18,7 +20,7 @@ const fixture = createServer((req, res) => {
     return res.end("<button>Fixture</button>");
   }
   res.setHeader("content-type", "text/html; charset=utf-8");
-  res.end('<main></main><script>document.querySelector("main").textContent = "rendered"</script>');
+  res.end('<main></main><script>document.querySelector("main").textContent = "简体與繁體"</script>');
 });
 fixture.listen(0, "127.0.0.1");
 await once(fixture, "listening");
@@ -32,7 +34,7 @@ try {
   const html = await res.text();
   assert.equal(res.status, 200, html);
   assert.equal(res.headers.get("x-webview-status"), "200");
-  assert.match(html, /<main>rendered<\/main>/);
+  assert.match(html, /<main>简体與繁體<\/main>/);
   const prompt = await fetch(api+"/verification/start",{method:"POST", headers:{
     ...headers, "x-webview-user":"a".repeat(64), "x-webview-source":"b".repeat(64), "x-webview-revision":"c".repeat(64)
   },body:JSON.stringify({url:url+"verify"})});

@@ -32,6 +32,7 @@ jobs:
       - name: Build and smoke both private images
         run: |
           set -eu
+          export REVISION="$GITHUB_SHA"
           export WEBVIEW_INTERACTIVE_TOKEN="$(openssl rand -hex 32)"
           echo "::add-mask::$WEBVIEW_INTERACTIVE_TOKEN"
           compose() { docker compose -f docker/compose.yml "$@"; }

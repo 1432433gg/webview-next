@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2.0.0
+
+- Pair with Reader Next 1.3.0. Choose the Lite shell or the Full browser with interactive prompts.
+- Authenticate private calls, isolate browser state and stop single-use form replays.
+- [Upgrade and rollback](releases/v2.0.0.md) using the two edition-specific image tags.
+
 ## 1.1.2
 
 - 与 Reader Next 1.2.6 配对发布，使用现有浏览器验证接口和渲染逻辑。普通渲染、同站跳转和搜索 POST 行为延续 1.1.1。
