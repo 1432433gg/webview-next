@@ -4,7 +4,7 @@ A private renderer for Reader Next. Install one edition from this checkout with 
 
 ## Pinned pair
 
-Use Reader 1.3.0 with one fresh WebView 2.0.0 renderer after publication. Both platforms (`linux/amd64`, `linux/arm64`) use the same tags. Existing channels and GitHub Latest stay unchanged. Pin both images explicitly.
+Use Reader 1.3.0 with one fresh WebView 2.0.0 renderer after publication. Both platforms (`linux/amd64`, `linux/arm64`) use the same tags. Reader latest tracks 1.3.0. Pin both images explicitly for reproducible upgrades.
 
 ```sh
 export READER_IMAGE=ghcr.io/1432433gg/reader-next:1.3.0

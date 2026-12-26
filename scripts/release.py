@@ -90,7 +90,20 @@ def gate(edition, sha):
     # This procedure uses lightweight tags at the approved object.
     remote = git("ls-remote", "https://github.com/" + REPO + ".git", "refs/heads/main", ref)
     require(set(remote.splitlines()) == {sha + "\trefs/heads/main", sha + "\t" + ref}, "remote ref mismatch")
-    available(edition)
+    # One owner-approved correction of the withdrawn unsigned release.
+    # Reject a changed target, an unapproved revision or a manual overwrite.
+    replacement = os.environ.get("REPLACE_WITHDRAWN_SHA")
+    if replacement:
+        require(replacement == sha and os.environ.get("GITHUB_ACTOR") == "1432433gg"
+                and os.environ.get("GITHUB_EVENT_NAME") == "push", "unapproved replacement")
+        withdrawn = {
+            "lite": "sha256:9eccae1489f4407818dfb9172a6b78ddecb06ddbb71c332f8b1ffc4152cbc6e7",
+            "full": "sha256:c2999b3ae3bb6da821ed276fd171970d1b221fb73d84a7fa0b41b38e9f2303a6",
+        }
+        require(lookup(tag(edition)) == withdrawn[edition], "withdrawn digest mismatch")
+        print("verified withdrawn index", tag(edition), withdrawn[edition])
+    else:
+        available(edition)
 
 
 if __name__ == "__main__":
